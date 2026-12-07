@@ -303,6 +303,52 @@ class EncodeModeTest(unittest.TestCase):
             self.assertEqual(mode, "NVIDIA", (codec, pix))
             self.assertEqual(calls[0][calls[0].index("-c:v") + 1], "h264_nvenc")
 
+    @staticmethod
+    def hdr(codec, pix, trc="smpte2084"):
+        s = EncodeModeTest.streams(codec, pix)
+        s[0]["color_transfer"] = trc
+        return s
+
+    def test_hdr_is_tone_mapped_to_bt709(self):
+        for trc in ("smpte2084", "arib-std-b67"):
+            mode, calls = self.run_encode(self.hdr("hevc", "yuv420p10le", trc))
+            self.assertEqual(mode, "NVIDIA-tonemap", trc)
+            a = calls[0]
+            self.assertIn("libplacebo=tonemapping", a[a.index("-vf") + 1])
+            self.assertEqual(a[a.index("-color_trc") + 1], "bt709")
+
+    def test_hdr_h264_is_not_remuxed(self):
+        mode, _ = self.run_encode(self.hdr("h264", "yuv420p"))
+        self.assertEqual(mode, "NVIDIA-tonemap")
+
+    def test_hdr_falls_back_to_cpu_tonemap_never_plain_tiers(self):
+        mode, calls = self.run_encode(self.hdr("hevc", "yuv420p10le"), fail_first=True)
+        self.assertEqual(mode, "CPU-tonemap")
+        self.assertIn("tonemap=tonemap=hable", calls[1][calls[1].index("-vf") + 1])
+
+
+class VerifyOutputTest(unittest.TestCase):
+    def verify(self, stream):
+        from media_transcoder import core
+        outs = [mock.Mock(stdout="5400.0\n"),
+                mock.Mock(stdout=json.dumps({"streams": [stream]}))]
+        with mock.patch.object(core, "run", side_effect=outs):
+            core.verify_output("/x.mp4", 5400.0)
+
+    def test_h264_with_leftover_hdr_side_data_passes(self):
+        # ffprobe csv printed "h264,," for this and the job was failed
+        self.verify({"codec_name": "h264", "color_transfer": "bt709",
+                     "side_data_list": [{"side_data_type": "Mastering display metadata"},
+                                        {"side_data_type": "Content light level metadata"}]})
+
+    def test_wrong_codec_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "expected h264"):
+            self.verify({"codec_name": "hevc"})
+
+    def test_still_hdr_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "still HDR"):
+            self.verify({"codec_name": "h264", "color_transfer": "smpte2084"})
+
 
 class InstallTest(unittest.TestCase):
     """Fake media host: a dict of path -> bytes, driven by the ssh/scp commands."""

@@ -29,6 +29,9 @@ LOG = os.environ.get("MEDIA_TRANSCODER_LOG") or str(STATE_DIR / "worker.log")
 TEXT_SUB_CODECS = ("ass", "ssa", "srt", "subrip")
 SUB_EXTS = (".srt", ".ass", ".ssa", ".vtt")
 STYLED_TITLE = "English (styled)"  # media-concierge's legacy muxed track
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")  # PQ, HLG
+# Vulkan device for libplacebo tone mapping: an index or a name substring
+VULKAN_DEVICE = os.environ.get("MEDIA_TRANSCODER_VULKAN_DEVICE", "NVIDIA")
 
 
 def log(msg):
@@ -134,18 +137,58 @@ def is_friendly(fmt, streams):
     return v.get("codec_name") == "h264" and a.get("codec_name") == "aac"
 
 
+def main_video(streams):
+    return next((s for s in streams if s.get("codec_type") == "video"
+                 and not s.get("disposition", {}).get("attached_pic")), {})
+
+
+def is_hdr(streams):
+    """PQ (HDR10 / HDR10+ / Dolby Vision base layer) or HLG video."""
+    return main_video(streams).get("color_transfer") in HDR_TRANSFERS
+
+
 def can_copy_video(streams):
-    """8-bit 4:2:0 h264 already plays on the TV, so only the container (and maybe the
+    """8-bit 4:2:0 SDR h264 already plays on the TV, so only the container (and maybe the
     audio) needs changing: copy the video stream instead of re-encoding it. Re-encoding
     h264 at constqp 24 made Irma Vep 41% larger (4.8 -> 6.7 GB) and took 18 min.
-    10-bit (High 10) or 4:2:2/4:4:4 h264 still gets re-encoded."""
-    v = next((s for s in streams if s.get("codec_type") == "video"
-              and not s.get("disposition", {}).get("attached_pic")), {})
-    return v.get("codec_name") == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p")
+    10-bit (High 10), 4:2:2/4:4:4 or HDR h264 still gets re-encoded."""
+    v = main_video(streams)
+    return (v.get("codec_name") == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p")
+            and not is_hdr(streams))
+
+
+def tonemap_attempts(amap, ac, local_mp4):
+    """HDR -> SDR bt709. The plain tiers only squash 10-bit PQ into 8 bits: the TV
+    then shows it washed out (Bringing Out the Dead, 2026-12-06). libplacebo on the
+    NVIDIA GPU over Vulkan (~113 fps on a 1080p HDR10+DV clip; it also applies a Dolby
+    Vision RPU), then the CPU zscale+tonemap chain (~71 fps) into NVENC, then into VAAPI.
+    ffmpeg 6.1 still copies the source's mastering/light-level side data onto the
+    output stream; with bt709 transfer players and Jellyfin treat it as SDR."""
+    sdr = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+    nvenc = ["-c:v", "h264_nvenc", "-rc", "constqp", "-qp", "24"] + sdr
+    tail = ac + ["-sn", "-movflags", "+faststart", local_mp4]
+    zscale = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+              "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,")
+    placebo = ("hwupload,libplacebo=tonemapping=bt.2390:colorspace=bt709:"
+               "color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,"
+               "hwdownload,format=yuv420p")
+    return [
+        ["-init_hw_device", "vulkan=vk:" + VULKAN_DEVICE, "-filter_hw_device", "vk",
+         "-i", "pipe:0", "-map", "0:V:0"] + amap + ["-vf", placebo] + nvenc + tail,
+        ["-i", "pipe:0", "-map", "0:V:0"] + amap +
+        ["-vf", zscale + "format=yuv420p"] + nvenc + tail,
+        ["-vaapi_device", "/dev/dri/renderD128", "-i", "pipe:0", "-map", "0:V:0"] + amap +
+        ["-vf", zscale + "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "24",
+         "-b:v", "0"] + sdr + tail,
+    ], ["NVIDIA-tonemap", "CPU-tonemap", "CPU-tonemap-VAAPI"]
 
 
 def encode(source, streams, local_mp4, seek=False):
     amap, ac = audio_args(streams)
+    if is_hdr(streams):
+        # never the plain tiers: their output would look washed out
+        attempts, labels = tonemap_attempts(amap, ac, local_mp4)
+        return run_attempts(attempts, labels, source, local_mp4, seek)
     remux = []
     if can_copy_video(streams):
         # R: remux, video copied as-is (seconds, same quality and size); falls through
@@ -171,6 +214,10 @@ def encode(source, streams, local_mp4, seek=False):
         ["-sn", "-movflags", "+faststart", local_mp4],
     ]
     labels = ["remux"] * len(remux) + ["NVIDIA", "GPU-decode", "CPU-decode"]
+    return run_attempts(attempts, labels, source, local_mp4, seek)
+
+
+def run_attempts(attempts, labels, source, local_mp4, seek):
     for n, args in enumerate(attempts):
         ff = pipe_ffmpeg(args, source, seek=seek)
         if ff.returncode == 0 and os.path.exists(local_mp4) and os.path.getsize(local_mp4) > 1_000_000:
@@ -250,10 +297,15 @@ def verify_output(local_mp4, src_dur):
     odur = float(pr.stdout.strip() or 0)
     if src_dur and odur < src_dur * 0.85:
         raise RuntimeError(f"duration mismatch: out {odur:.1f}s vs source {src_dur:.1f}s")
+    # JSON, not csv: csv appends an empty field per stream side-data entry, so an
+    # encode that carried HDR metadata over read "h264,," and was rejected.
     pr2 = run(["ffprobe", "-v", "error", "-select_streams", "v:0",
-               "-show_entries", "stream=codec_name", "-of", "csv=p=0", local_mp4])
-    if pr2.stdout.strip() != "h264":
-        raise RuntimeError("output codec is " + pr2.stdout.strip() + ", expected h264")
+               "-show_entries", "stream=codec_name,color_transfer", "-of", "json", local_mp4])
+    v = (json.loads(pr2.stdout or "{}").get("streams") or [{}])[0]
+    if v.get("codec_name") != "h264":
+        raise RuntimeError(f"output codec is {v.get('codec_name')}, expected h264")
+    if v.get("color_transfer") in HDR_TRANSFERS:
+        raise RuntimeError("output is still HDR (" + v["color_transfer"] + "), not tone-mapped")
 
 
 def refresh_library():
