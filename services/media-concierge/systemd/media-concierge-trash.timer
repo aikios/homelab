@@ -1,8 +1,9 @@
 [Unit]
-Description=Empty the media trash weekly
+Description=media-concierge housekeeping every 6 hours (empty trash, arr import settings, low-disk DM)
 
 [Timer]
-OnCalendar=Sun *-*-* 04:00:00
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=5min
 Persistent=true
 
 [Install]

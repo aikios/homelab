@@ -62,6 +62,36 @@ Discord  ──►  bot.py (discord.py)  ──►  agent.py (anthropic SDK, too
   disposable) but every call is appended to `logs/actions.jsonl`. `rm` is never
   used — deletes go through Radarr/Sonarr (which trash) or `trash-cli`.
 
+## Imports, trash and disk housekeeping (2026-12-12)
+
+In the Mood for Love downloaded but Radarr held it for hours at `importPending: Not
+enough free space` (4.2 GB free, 4.6 GB file) and nothing reported it: `_poll_once`
+just kept the job open while the title sat in the arr queue. The import itself would
+have cost ~0 bytes (downloads + library are one filesystem, the arrs hardlink), but
+the arrs' free-space check counts the full size. `housekeeping.py`:
+
+- `ensure_import_settings` — an arr that hardlinks into a root folder on the same
+  filesystem as `MEDIA_CONCIERGE_DOWNLOADS_DIR` gets `skipFreeSpaceCheckWhenImporting`
+  turned on (PUT /config/mediamanagement). Runs at bot start and every housekeeping
+  pass, so a reset arr is fixed again.
+- `StuckImports` — in the bot poller, checks both arr queues every
+  `MEDIA_CONCIERGE_STUCK_CHECK_MIN` (5) min; a completed download in
+  importPending/importBlocked/importFailed/failedPending (or completed with a
+  warning/error) for `MEDIA_CONCIERGE_STUCK_GRACE_MIN` (10) min gets ONE owner DM with
+  the arr's reason and free GB; again only if the reason changes or it recurs after
+  clearing. State: `state/stuck_imports.json`; a failed DM is retried next check.
+- `media-concierge-trash.timer` runs `python -m media_concierge.housekeeping` **every
+  6 h** (00/06/12/18 + up to 5 min jitter; was weekly Sun 04:00, owner's call): re-apply
+  the arr settings, `trash-empty -f` (deletes stay recoverable for at most ~6 h),
+  POST `RefreshMonitoredDownloads` to both arrs, and below `MEDIA_CONCIERGE_MIN_FREE_GB`
+  DM the owner with free space and the biggest `/media/downloads` leftovers no torrent
+  owns (untouched for a day). Leftovers are only listed, never deleted: some are
+  manual imports still waiting (Read or Die, 2026-12).
+- Torrents of arr grabs need no pruning: both arrs have `removeCompletedDownloads` on
+  and qBittorrent stops at ratio 0, so the arr deletes the torrent + data once imported.
+- blacklodge journald is capped at 10 MB (`/etc/systemd/journald.conf.d/size.conf`,
+  host config, not in this repo).
+
 ## External APIs / auth
 
 | Service      | Auth                                   | Source |

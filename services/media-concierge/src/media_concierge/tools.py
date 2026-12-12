@@ -635,7 +635,7 @@ def run_shell(cmd: str, why: str) -> str:
 @beta_tool
 def empty_trash(older_than_days: int | None = None, dry_run: bool = False) -> str:
     """Permanently purge trash. Deletes (mine or the arrs') go to trash — recoverable,
-    not erased — until this runs. It also runs automatically once a week; call this to
+    not erased — until this runs. It also runs automatically every 6 hours; call this to
     empty it right now.
 
     Args:

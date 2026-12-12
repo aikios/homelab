@@ -1,9 +1,11 @@
 [Unit]
-Description=media-concierge trash — empty the media trash (bot/arr deletes go to trash, not erased)
+Description=media-concierge housekeeping — empty the media trash, keep arr imports unblocked, DM on low disk
 
 [Service]
 Type=oneshot
 User=%%DEPLOY_USER%%
-WorkingDirectory=%%REPO%%
-# Full empty. For a safety window instead, append a day count: "... trash-empty -f 7".
-ExecStart=%%REPO%%/.venv/bin/trash-empty -f
+Environment=PYTHONUNBUFFERED=1
+Environment=HOMELAB_SHARED_ENV=%%REPO%%/secrets/shared.env
+WorkingDirectory=%%REPO%%/services/media-concierge
+# Empties the whole trash (deletes are recoverable for at most ~6 h).
+ExecStart=%%UV%% run --no-dev --no-sync --project %%REPO%% python -m media_concierge.housekeeping
