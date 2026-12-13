@@ -21,6 +21,9 @@ or bulky state.
   Mullvad has no port forwarding. Keys come from `.env` (`WIREGUARD_PRIVATE_KEY`,
   `WIREGUARD_ADDRESSES`; keep it mode 600). Recreating gluetun breaks qBittorrent's
   namespace, so bring them up together (`docker compose up -d gluetun qbittorrent`).
+  When gluetun rebuilds the tunnel (failed health check), qBittorrent loses the
+  network until restarted (DHT stuck at 0). media-concierge's poller restarts it
+  (`vpn_heal.py`, at most once per 5 min). qBittorrent is bound to `tun0`.
 - **flaresolverr** — Cloudflare-challenge solver for prowlarr indexers; joins the
   arr-stack network (`arr-stack_default`, external).
 - **jellyfin-mcp** — read-only MCP server over Jellyfin; `JELLYFIN_MCP_TOKEN`

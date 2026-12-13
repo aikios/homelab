@@ -92,6 +92,15 @@ the arrs' free-space check counts the full size. `housekeeping.py`:
 - blacklodge journald is capped at 10 MB (`/etc/systemd/journald.conf.d/size.conf`,
   host config, not in this repo).
 
+## qBittorrent VPN heal (2026-12-12)
+
+qBittorrent runs inside gluetun's network namespace (see stacks/README.md). When gluetun
+rebuilds its tunnel, qBittorrent never recovers by itself: in testing, DHT sat at 0 for 7+
+minutes. `vpn_heal.VpnHeal` runs in the bot poller and checks every 60 s. If gluetun has
+logged "Public IP address is" since qBittorrent's `StartedAt`, it runs `docker restart
+qbittorrent`, at most once per 5 min. Logs to the journal (`vpn-heal:`); no DM. Verified
+live: a tunnel drop was healed with no manual step.
+
 ## External APIs / auth
 
 | Service      | Auth                                   | Source |
