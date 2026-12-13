@@ -63,6 +63,19 @@ class Jellyfin:
             m[it["Id"]] = bool(it.get("UserData", {}).get("Played"))
         return m
 
+    def movies_userdata(self) -> list[dict]:
+        """Every movie with Path and the admin user's UserData."""
+        out = self._j("GET", "/Items", params={
+            "userId": self.admin_user_id(), "Recursive": "true",
+            "IncludeItemTypes": "Movie", "Fields": "Path", "enableUserData": "true",
+        })
+        return out.get("Items", [])
+
+    def now_playing_ids(self) -> set[str]:
+        """Items some client reports playing (stock clients; the TV page reports none)."""
+        return {s["NowPlayingItem"]["Id"] for s in self._j("GET", "/Sessions")
+                if s.get("NowPlayingItem")}
+
     def refresh(self, item_id: str | None = None) -> None:
         if item_id:
             self._j("POST", f"/Items/{item_id}/Refresh",

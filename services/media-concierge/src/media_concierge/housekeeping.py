@@ -11,8 +11,8 @@ hardlink), but the arrs' free-space check counts the full file size anyway.
 * `StuckImports` — driven by the bot poller: DMs the owner once about any arr
   download that has sat completed-but-not-imported for GRACE_SECS, with the arr's
   own reason and the free space.
-* `main` (media-concierge-trash.timer, every 6 h) — re-applies the settings, empties
-  the trash, nudges the arrs to retry pending imports, and DMs when free space is
+* `main` (media-concierge-trash.timer, every 6 h) — re-applies the settings, deletes
+  watched movies past their grace period (`watched_cleanup`), empties the trash, nudges the arrs to retry pending imports, and DMs when free space is
   below the floor, listing download leftovers no torrent owns (never deletes them:
   some are manual imports still waiting).
 """
@@ -152,6 +152,14 @@ def orphan_downloads(torrents: list[dict], downloads: str | None = None,
     return sorted(out, key=lambda x: -x[1])
 
 
+def _watched_cleanup() -> list[str]:
+    """Watched movies past their grace period (before the trash is emptied)."""
+    from .clients.arr import Radarr as _Radarr
+    from .clients.jellyfin import Jellyfin
+    from .watched_cleanup import WatchedCleanup
+    return WatchedCleanup().run(Jellyfin(), _Radarr())
+
+
 def _empty_trash() -> str:
     p = subprocess.run([str(Path(sys.executable).with_name("trash-empty")), "-f"],
                        check=False, capture_output=True, text=True, timeout=600)
@@ -167,7 +175,7 @@ def _dm(text: str) -> None:
 def main() -> None:
     before = disk.free_gb()
     lines = []
-    for step in (ensure_import_settings, _empty_trash):
+    for step in (ensure_import_settings, _watched_cleanup, _empty_trash):
         try:
             r = step()
             lines += r if isinstance(r, list) else [r]

@@ -101,6 +101,22 @@ logged "Public IP address is" since qBittorrent's `StartedAt`, it runs `docker r
 qbittorrent`, at most once per 5 min. Logs to the journal (`vpn-heal:`); no DM. Verified
 live: a tunnel drop was healed with no manual step.
 
+## Watched-movie cleanup (2026-12-12)
+`watched_cleanup.py`, run by the 6-hourly housekeeping pass (`media-concierge-trash.timer`)
+before the trash is emptied. A movie the admin user has Played, not favorited, with no
+resume position and not in any Jellyfin session's NowPlaying, is deleted once it has
+looked that way for `MEDIA_CONCIERGE_WATCHED_GRACE_DAYS` (3). The clock is ours
+(`state/watched_cleanup.json`, `first_seen` per item id): the TV client writes UserData
+directly and never sets LastPlayedDate, and it marks Played at 90% while still playing
+without reporting a session. A rewatch on it only shows as a resume position, which
+drops the movie from the candidates and restarts its clock. Unmark or favorite to keep.
+Radarr's movies (Radarr folder == the file's folder) are deleted through Radarr with
+the entry (no import exclusion; Radarr has no recycle bin, so this is permanent);
+others under the movies root are trashed (own folder, or file + same-stem sidecars if
+loose in the root). Nothing outside the root. No DMs (owner's choice); lines go to the
+timer's journal. Shows are not touched. By hand:
+`uv run --no-sync python -m media_concierge.watched_cleanup [--dry-run]`.
+
 ## External APIs / auth
 
 | Service      | Auth                                   | Source |
