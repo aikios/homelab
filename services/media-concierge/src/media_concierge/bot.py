@@ -16,7 +16,7 @@ from pathlib import Path
 import anthropic
 import discord
 
-from . import costmeter, ctx, housekeeping, jobs, organize, qbmonitor, subs
+from . import costmeter, ctx, housekeeping, jobs, organize, qbmonitor, subs, vpn_heal
 from .agent import run_turn
 from .clients.arr import Radarr, Sonarr
 from .clients.jellyfin import Jellyfin
@@ -32,6 +32,7 @@ POLL_SECS = 45
 # 45 s latency for subtitles, so it runs on its own, slower cadence.
 RECONCILE_SECS = 300
 _stuck = housekeeping.StuckImports()
+_vpn_heal = vpn_heal.VpnHeal()
 _last_reconcile = 0.0
 TURN_TIMEOUT = 330          # hard ceiling on one agent turn (agent's own cap is 300)
 RESET_WORDS = {"reset", "/reset", "forget", "new chat", "clear", "start over"}
@@ -349,6 +350,10 @@ def _poll_once() -> None:
         traceback.print_exc()
     try:
         _stuck.tick(_notify_owner)         # arr downloads that never import
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+    try:
+        _vpn_heal.tick()                   # qBittorrent restart after a VPN rebuild
     except Exception:  # noqa: BLE001
         traceback.print_exc()
     open_jobs = jobs.open_jobs()
