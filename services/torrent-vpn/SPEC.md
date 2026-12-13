@@ -49,3 +49,16 @@ advertised on the LAN and Apple Home showed every plug as "No Response". The wat
 `224.0.0.0/4 dev <LAN>` in the main table (LAN = the main default route's device, or
 `TORRENT_VPN_LAN_IF`). Home Assistant's network settings are also pinned to `enp5s0`, because its
 automatic choice had become `wg0-mullvad`, which made it advertise the tunnel address.
+
+## Relay pin (2026-12-12)
+
+Mullvad is pinned to Dallas (`mullvad relay set location us dal`; daemon setting, not in
+this repo). Benchmarked on blacklodge, 3 runs per city: Dallas ~8 ms, ~630 Mbps down
+(4 streams), 150-260 Mbps up. Houston and Atlanta matched on download but uploads swung from
+2 to 155 Mbps. Chicago and Denver were about 50 ms. The old `country us` setting
+had landed on Los Angeles at ~100 Mbps. Without Mullvad the line does ~890 down / 190-470 up.
+
+`tailscale netcheck` reports `UDP: false` under Mullvad. That is expected: the CLI's own
+probe sockets lack the 0x80000 mark. tailscaled's traffic is marked and goes direct. Check
+the paths with `tailscale status` / `tailscale ping -c 10 <peer>` instead (the first pongs
+come via DERP until the direct path is up).
