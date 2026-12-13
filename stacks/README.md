@@ -25,7 +25,10 @@ or bulky state.
   network until restarted (DHT stuck at 0). media-concierge's poller restarts it
   (`vpn_heal.py`, at most once per 5 min). qBittorrent is bound to `tun0`.
 - **flaresolverr** — Cloudflare-challenge solver for prowlarr indexers; joins the
-  arr-stack network (`arr-stack_default`, external).
+  arr-stack network (`arr-stack_default`, external). Only EZTV (tag `flare`) uses
+  it now; without it EZTV fails ("blocked by CloudFlare Protection"). 1337x was
+  removed 2026-12-12 (timing out since 2026-11-02); its Prowlarr definition is
+  saved beside the live stack as `prowlarr-1337x-removed-2026-12-12.json`.
 - **jellyfin-mcp** — read-only MCP server over Jellyfin; `JELLYFIN_MCP_TOKEN`
   gates HTTP access.
 - **matter-server** — Matter/Thread controller for Home Assistant (`host`

@@ -3,34 +3,35 @@
 
 Idempotent. Adds:
   - indexer proxy "FlareSolverr" -> http://flaresolverr:8191, tag `flare`
-  - indexers 1337x, EZTV with that tag
+  - indexer EZTV with that tag (1337x was removed 2026-12-12: it had timed
+    out on every test since 2026-11-02, even through FlareSolverr)
 """
 from __future__ import annotations
 
-import sys
 import pathlib
+import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
-from media_concierge.clients.arr import Prowlarr  # noqa: E402
+from media_concierge.clients.arr import Prowlarr
 
 FLARE_URL = "http://flaresolverr:8191"
 TAG = "flare"
-CF_INDEXERS = ["1337x", "EZTV"]
+CF_INDEXERS = ["EZTV"]
 
 
 def get_or_make_tag(p: Prowlarr) -> int:
-    for t in p._j("GET", "/tag"):  # noqa: SLF001
+    for t in p._j("GET", "/tag"):
         if t["label"] == TAG:
             return t["id"]
-    return p._j("POST", "/tag", json={"label": TAG})["id"]  # noqa: SLF001
+    return p._j("POST", "/tag", json={"label": TAG})["id"]
 
 
 def ensure_proxy(p: Prowlarr, tag_id: int) -> None:
-    existing = p._j("GET", "/indexerproxy")  # noqa: SLF001
+    existing = p._j("GET", "/indexerproxy")
     if any(x["name"] == "FlareSolverr" for x in existing):
         print("  proxy FlareSolverr: already present")
         return
-    schema = p._j("GET", "/indexerproxy/schema")  # noqa: SLF001
+    schema = p._j("GET", "/indexerproxy/schema")
     fs = next(x for x in schema if x["implementation"] == "FlareSolverr")
     body = dict(fs)
     body["name"] = "FlareSolverr"
@@ -40,14 +41,14 @@ def ensure_proxy(p: Prowlarr, tag_id: int) -> None:
             f["value"] = FLARE_URL
         if f["name"] == "requestTimeout":
             f["value"] = 60
-    p._j("POST", "/indexerproxy", json=body)  # noqa: SLF001
+    p._j("POST", "/indexerproxy", json=body)
     print("  proxy FlareSolverr: ADDED ->", FLARE_URL)
 
 
 def add_indexers(p: Prowlarr, tag_id: int) -> None:
     have = {i["name"].lower() for i in p.indexers()}
-    schema = {s["name"].lower(): s for s in p._j("GET", "/indexer/schema")}  # noqa: SLF001
-    app_id = p._j("GET", "/appprofile")[0]["id"]  # noqa: SLF001
+    schema = {s["name"].lower(): s for s in p._j("GET", "/indexer/schema")}
+    app_id = p._j("GET", "/appprofile")[0]["id"]
     for name in CF_INDEXERS:
         if name.lower() in have:
             print(f"  indexer {name}: already present")
@@ -65,7 +66,7 @@ def add_indexers(p: Prowlarr, tag_id: int) -> None:
             if f.get("value") in (None, "") and f.get("selectOptions"):
                 f["value"] = f["selectOptions"][0]["value"]
         try:
-            p._j("POST", "/indexer", json=body)  # noqa: SLF001
+            p._j("POST", "/indexer", json=body)
             print(f"  indexer {name}: ADDED (via FlareSolverr)")
         except Exception as e:  # noqa: BLE001
             print(f"  indexer {name}: FAILED -> {str(e)[:250]}")
