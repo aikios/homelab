@@ -44,9 +44,39 @@ services:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
+  # Mullvad WireGuard for qBittorrent only; the rest of the host uses the home
+  # connection. qBittorrent shares this container's network namespace, so its
+  # only route out is the tunnel, and gluetun's firewall drops everything else
+  # (built-in kill switch). The alias keeps "qbittorrent:8080" working for the arrs.
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    container_name: gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TZ=America/Chicago
+      - VPN_SERVICE_PROVIDER=mullvad
+      - VPN_TYPE=wireguard
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY}
+      - WIREGUARD_ADDRESSES=${WIREGUARD_ADDRESSES}
+      - SERVER_CITIES=Dallas TX
+    ports:
+      - "8080:8080"
+    networks:
+      default:
+        aliases:
+          - qbittorrent
+    restart: unless-stopped
+
   qbittorrent:
     image: lscr.io/linuxserver/qbittorrent:latest
     container_name: qbittorrent
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
     environment:
       - PUID=1000
       - PGID=1000
@@ -55,10 +85,6 @@ services:
     volumes:
       - ./qbittorrent:/config
       - /media:/media
-    ports:
-      - "8080:8080"
-      - "6881:6881"
-      - "6881:6881/udp"
     restart: unless-stopped
 
   jellyseerr:

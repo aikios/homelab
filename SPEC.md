@@ -57,6 +57,17 @@ Owner Python services (git + uv + systemd):
 Third-party (docker-compose): arr-stack (radarr/sonarr/prowlarr/qbittorrent/
 jellyseerr), jellyfin-mcp, flaresolverr, matter-server, homeassistant, openclaw.
 
+- ~~torrent-vpn~~: removed 2026-12-12. Mullvad used to run on the whole media host,
+  with a watcher adding a qBittorrent kill switch, a Tailscale bypass and an mDNS route.
+  Now only qBittorrent uses the VPN: it shares the network namespace of a gluetun
+  container in arr-stack (Mullvad WireGuard, Dallas). Everything else, Tailscale
+  included, uses the home line directly. The host's mullvad-daemon is disabled and masked
+  (not uninstalled, and not logged out): gluetun reuses that device's WireGuard key
+  ("Casual Hornet"), and the daemon would rotate the key if it ever ran again.
+- Jellyfin: video transcoding is off for the user (`EnableVideoPlaybackTranscoding`).
+  The A8-5545M transcodes 1080p at 0.85x real time, so remote clients must direct play.
+  Audio transcoding and remuxing stay on.
+
 Shared patterns to fold into `libs/core`:
 - Discord delivery: one bot token (historically mediabot's `.env`) reused by all;
   curl `-K -` (token via stdin, never argv) + explicit `User-Agent` (Discord's

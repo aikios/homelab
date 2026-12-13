@@ -12,6 +12,15 @@ or bulky state.
   (linuxserver.io + jellyseerr images). Each app keeps its config in a sibling
   bind mount; `/media` is mounted for library + downloads. `.env.example` records
   the credential surface (the apps generate their own API keys on first run).
+  **qBittorrent is VPN-only.** It runs with `network_mode: service:gluetun`, so
+  its only route out is gluetun's Mullvad WireGuard tunnel (`SERVER_CITIES=Dallas TX`),
+  and gluetun's firewall drops everything else. Tested 2026-12-12: with the tunnel
+  down, qBittorrent reached neither the internet nor the LAN, and gluetun reconnected
+  within about 40 s. gluetun publishes the WebUI (8080) and carries the `qbittorrent`
+  network alias, so the arrs' `qbittorrent:8080` still resolves. No inbound peer port:
+  Mullvad has no port forwarding. Keys come from `.env` (`WIREGUARD_PRIVATE_KEY`,
+  `WIREGUARD_ADDRESSES`; keep it mode 600). Recreating gluetun breaks qBittorrent's
+  namespace, so bring them up together (`docker compose up -d gluetun qbittorrent`).
 - **flaresolverr** — Cloudflare-challenge solver for prowlarr indexers; joins the
   arr-stack network (`arr-stack_default`, external).
 - **jellyfin-mcp** — read-only MCP server over Jellyfin; `JELLYFIN_MCP_TOKEN`
