@@ -24,6 +24,16 @@ media host (`MEDIA_TRANSCODER_QUEUE_DIR`). A worker claims one with an atomic
 `subs`, `replaced`, `error`, `worker`, `finished`) and only then `mv`s it into
 `done/` or `failed/`; that move is what the notify path unit watches.
 
+**Waiting for jobs (2026-12-12).** The worker no longer polls with a fresh `ssh`
+every 15 s (~200 logins/hour, 70% of the media host's journal, which then held
+only ~1 hour). It opens ONE ssh session running `worker.wait_script()`: the media
+host checks its own `queue/` every `MEDIA_TRANSCODER_WAIT_POLL` s (5; a local stat,
+no login) and answers `job` the moment one lands, or `idle` after
+`MEDIA_TRANSCODER_WAIT_MAX` s (3600), when the worker reconnects. ssh keepalives
+end a dead link within ~90 s; failures retry every 30 s. Net: ~1 login/hour idle
+plus a handful per job. `submit` writes `<id>.json.tmp` then renames it, so a
+job is never claimed half-written.
+
 ## Modules (`src/media_transcoder/`)
 - `submit.py` — CLI `media-transcoder-submit`:
   ```sh
@@ -45,7 +55,7 @@ media host (`MEDIA_TRANSCODER_QUEUE_DIR`). A worker claims one with an atomic
   an id is only marked once Discord accepts the DM, so an outage retries; a flock
   serialises the path unit and the scan's backstop call. Best-effort: never
   breaks submitting or filing.
-- `worker.py` — the daemon loop (claim → `core.process_job` → file result).
+- `worker.py` — the daemon loop (wait on the media host → claim → `core.process_job` → file result).
 - `core.py` — ffprobe the source remotely; skip if already friendly; else pull it
   over ssh; if the video is already 8-bit 4:2:0 h264, remux it (video stream-copied, audio → aac
   if needed: seconds, no size or quality change), otherwise or if that fails, encode with a

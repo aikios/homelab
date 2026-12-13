@@ -132,8 +132,10 @@ def submit(path, **extra):
            "refresh": True}
     job.update(extra)
     fn = os.path.join(BASE, "queue", job["id"] + ".json")
-    with open(fn, "w") as f:
+    # write then rename: the worker can claim a job within seconds of it landing
+    with open(fn + ".tmp", "w") as f:
         json.dump(job, f, indent=1)
+    os.replace(fn + ".tmp", fn)
     log("submitted: " + path)
     return job
 

@@ -129,6 +129,52 @@ class WorkerFilingTest(unittest.TestCase):
         move.assert_called_once_with("j.json", "done")
 
 
+class WaitForJobTest(unittest.TestCase):
+    """The wait script runs for real in sh, against a temp $HOME."""
+    def setUp(self):
+        with mock.patch.dict(os.environ, {"MEDIA_TRANSCODER_STAGE": tempfile.mkdtemp()}):
+            from media_transcoder import worker as w
+        self.w = w
+        self.home = tempfile.TemporaryDirectory()
+        self.queue = os.path.join(self.home.name, w.QUEUE_DIR, "queue")
+        os.makedirs(self.queue)
+
+    def tearDown(self):
+        self.home.cleanup()
+
+    def sh(self, limit):
+        import subprocess
+        return subprocess.run(["sh", "-c", self.w.wait_script(poll=1, limit=limit)],
+                              env={"HOME": self.home.name, "PATH": os.environ["PATH"]},
+                              capture_output=True, text=True, timeout=10, check=False).stdout.strip()
+
+    def test_queued_job_answers_at_once(self):
+        open(os.path.join(self.queue, "a.json"), "w").close()
+        self.assertEqual(self.sh(limit=5), "job")
+
+    def test_empty_queue_times_out_idle(self):
+        self.assertEqual(self.sh(limit=1), "idle")
+
+    def test_other_files_are_not_jobs(self):
+        open(os.path.join(self.queue, "a.json.tmp"), "w").close()
+        self.assertEqual(self.sh(limit=1), "idle")
+
+    def test_one_ssh_session_with_keepalive(self):
+        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout="job\n"))
+        self.assertEqual(self.w.wait_for_job(run=run), "job")
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[0], "ssh")
+        self.assertIn("ServerAliveInterval=30", cmd)
+        self.assertEqual(cmd[-2], self.w.core.HOST)
+
+    def test_failures_return_none(self):
+        bad = mock.Mock(return_value=mock.Mock(returncode=255, stdout=""))
+        self.assertIsNone(self.w.wait_for_job(run=bad))
+        import subprocess
+        hung = mock.Mock(side_effect=subprocess.TimeoutExpired("ssh", 1))
+        self.assertIsNone(self.w.wait_for_job(run=hung))
+
+
 class AlreadyHandledTest(unittest.TestCase):
     def setUp(self):
         from media_transcoder import submit as sub
