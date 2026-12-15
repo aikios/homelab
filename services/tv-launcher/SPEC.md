@@ -24,6 +24,22 @@ without ever fighting the user over an HDMI/PS5 input. blacklodge only.
   `tv_launch.js` (pair with / launch an app on the TV's `:7345` API) and
   `alert_user.sh` (audible ping before touching the screen).
 
+## Responsiveness (2026-12-15)
+- Arrow keys call `moveSel` (two class changes + scrollIntoView); `draw()` rebuilds the
+  grid only when a list opens or the player closes. Rebuilding every card and `<img>` per
+  key cost 33 ms (26 episodes) vs 5 ms now, Chromium 72 at 6x throttle (`scripts/ui_bench.py`).
+- Image URLs carry `&tag=<ImageTags.Primary>`: Jellyfin then sends `max-age=31536000`
+  (without it: `Cache-Control: public`, no max-age, so the TV revalidated posters).
+- Home prefetches each library's list (used once) and warms the first 24 posters
+  (Jellyfin's first resize of a poster takes 150-500 ms on the A8); the highlighted
+  movie/episode's details are fetched after 300 ms, so the player skips that request.
+- Subtitle boxes are only rewritten when their cue or style changes.
+- **Real-TV timings**: the page requests `/perf?e=<event>&ms=..` from the pages server
+  (a 404, logged in `state/http.log`): `home` (load -> home), `key` (batches of 20
+  keypress -> next-frame times, `l=`), `lib`, `posters`, `detail` (`pre=1` prefetched),
+  `play` (stream start -> first frame, `dp=1` direct play), `seek`. Read with
+  `grep /perf services/tv-launcher/state/http.log`.
+
 ## Config & secrets (all gitignored; `*.example` committed)
 - `.env`: `TV_LAUNCHER_TV_HOST` (the TV's LAN IP), `TV_LAUNCHER_PORT` (default 8099).
 - `jf_url.txt`: the entry URL with Jellyfin auth params (`srv`/`u`/`k`) — see

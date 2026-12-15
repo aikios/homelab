@@ -144,8 +144,36 @@ function progBar(it) {
     (u.PlaybackPositionTicks && it.RunTimeTicks ? u.PlaybackPositionTicks / it.RunTimeTicks * 100 : 0);
   return pct > 0 && !u.Played ? "<div class='prog'><div style='width:" + Math.min(100, pct).toFixed(1) + "%'></div></div>" : "";
 }
-function thumb(id) { return API + "/Items/" + id + "/Images/Primary?fillWidth=448&fillHeight=252&quality=90&api_key=" + KEY; }
-function img(id, kind) { return API + "/Items/" + id + "/Images/" + (kind || "Primary") + "?fillHeight=720&fillWidth=480&quality=90&api_key=" + KEY; }
+/* image URLs carry the item's image tag: Jellyfin then answers max-age=1y, so the TV keeps
+   posters in its disk cache across launches. Without it ("Cache-Control: public", no
+   max-age) every new <img> was revalidated with the server. A changed image gets a new tag. */
+function imgTag(it) { var t = it && it.ImageTags && it.ImageTags.Primary; return t ? "&tag=" + t : ""; }
+function thumb(it) { return API + "/Items/" + it.Id + "/Images/Primary?fillWidth=448&fillHeight=252&quality=90" + imgTag(it) + "&api_key=" + KEY; }
+function img(it) { return API + "/Items/" + it.Id + "/Images/Primary?fillHeight=720&fillWidth=480&quality=90" + imgTag(it) + "&api_key=" + KEY; }
+/* timings from the TV itself, logged by the pages server (state/http.log, GET /perf?...):
+   e=key (keypress -> next frame, batched), lib (open -> list drawn), posters (open -> all
+   loaded), detail (item fetch before playing; pre=1 when prefetched), play (stream
+   start -> first frame), seek (seek -> playing again), home (page load -> home drawn) */
+var perfKeys = [];
+function perf(e, ms, extra) {
+  try { new Image().src = "/perf?e=" + e + "&ms=" + Math.round(ms) + (extra || "") + "&t=" + Date.now(); } catch (x) { }
+}
+function now() { return window.performance && performance.now ? performance.now() : Date.now(); }
+function perfKey(t0) {
+  requestAnimationFrame(function () { setTimeout(function () {
+    perfKeys.push(Math.round(now() - t0));
+    if (perfKeys.length >= 20) { perf("key", 0, "&l=" + perfKeys.join(",")); perfKeys = []; }
+  }, 0); });
+}
+function perfPosters(t0, what) {
+  var imgs = grid.querySelectorAll("img"), left = imgs.length, i;
+  if (!left) return;
+  function one() { if (--left === 0) perf("posters", now() - t0, "&n=" + imgs.length + "&w=" + what); }
+  for (i = 0; i < imgs.length; i++) {
+    if (imgs[i].complete) one();
+    else { imgs[i].addEventListener("load", one); imgs[i].addEventListener("error", one); }
+  }
+}
 function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 function fmt(s) { s = Math.max(0, Math.floor(s || 0)); var h = Math.floor(s / 3600), mn = Math.floor(s % 3600 / 60), sec = s % 60;
   return (h ? h + ":" : "") + (h && mn < 10 ? "0" : "") + mn + ":" + (sec < 10 ? "0" : "") + sec; }
@@ -164,7 +192,7 @@ function draw() {
         .filter(function (x) { return x; }).join(" \u00b7 ");
       var watched = it.UserData && it.UserData.Played;
       return "<div class='ep" + (i === sel ? " sel" : "") + "' i='" + i + "'>" +
-        "<div class='thw'><img class='eth' src='" + thumb(it.Id) + "' onerror=\"this.removeAttribute('src')\">" +
+        "<div class='thw'><img class='eth' src='" + thumb(it) + "' onerror=\"this.removeAttribute('src')\">" +
         progBar(it) + "</div>" +
         "<div class='em'><div class='et'>" +
         (it.IndexNumber != null ? "<span class='en'>" + it.IndexNumber + "</span>" : "") +
@@ -181,13 +209,65 @@ function draw() {
     }
     return "<div class='" + c + "' i='" + i + "'>" +
       "<div style='padding-top:150%'></div>" +
-      "<img src='" + img(it.Id) + "' onerror=\"this.src='';this.style.background='#b9c2d4'\">" +
+      "<img src='" + img(it) + "' onerror=\"this.src='';this.style.background='#b9c2d4'\">" +
       progBar(it) + "<div class='nm'>" + esc(it.Name || it.SeriesName || "") + "</div></div>";
   }).join("");
   var cur = grid.children[sel];
   if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" });
 }
-function render(list, title) { items = list; sel = 0; grid.scrollTop = 0; topbar.textContent = title || ""; draw(); }
+/* arrow keys only move the highlight: two class changes instead of rebuilding every card
+   (and its <img>) and re-laying out the whole grid at the TV's 3x zoom */
+function moveSel(n) {
+  n = Math.max(0, Math.min(n, items.length - 1));
+  if (n === sel) return;
+  var old = grid.children[sel], cur = grid.children[n];
+  sel = n;
+  if (old) old.classList.remove("sel");
+  if (cur) { cur.classList.add("sel"); if (cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" }); }
+  prefetchDetail(items[sel]);
+}
+function render(list, title) { items = list; sel = 0; grid.scrollTop = 0; topbar.textContent = title || ""; draw(); prefetchDetail(items[0]); }
+
+/* ---------------- prefetch ---------------- */
+// library lists, fetched while the home screen shows; each is used once (the next open
+// refetches, so progress bars stay current)
+var preLists = {};
+function libPath(it) {
+  return "/Users/" + UID + "/Items?ParentId=" + it.Id + "&SortBy=SortName&enableUserData=true&Recursive=" +
+    (it.CollectionType === "movies" ? "true" : "false");
+}
+function prefetchLibs(views) {
+  views.forEach(function (v) {
+    if (v.Id === "sports-tile") return;
+    var p = fetch(API + libPath(v), { headers: { "X-Emby-Token": KEY } })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); });
+    p.catch(function () { delete preLists[v.Id]; });
+    preLists[v.Id] = p;
+    // warm the posters too: Jellyfin resizes each once (150-500 ms on blacklodge's A8)
+    p.then(function (r) {
+      r.Items.slice(0, 24).forEach(function (x) { if (x.Type !== "Folder") new Image().src = img(x); });
+    }).catch(function () { });
+  });
+}
+// item details (MediaSources, resume point) for the highlighted movie/episode, fetched
+// after the highlight rests 300 ms so opening the player skips that round trip; used once
+var preDetail = {}, preTimer = null;
+function detailPath(id) { return "/Users/" + UID + "/Items/" + id + "?Fields=MediaSources"; }
+function prefetchDetail(it) {
+  if (preTimer) clearTimeout(preTimer);
+  if (!it || (it.Type !== "Movie" && it.Type !== "Episode" && it.Type !== "Video") || preDetail[it.Id]) return;
+  preTimer = setTimeout(function () {
+    var p = fetch(API + detailPath(it.Id), { headers: { "X-Emby-Token": KEY } })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); });
+    p.catch(function () { delete preDetail[it.Id]; });
+    preDetail[it.Id] = p;
+  }, 300);
+}
+function takeDetail(id) {
+  var p = preDetail[id];
+  delete preDetail[id];
+  return p || api(detailPath(id));
+}
 
 /* ---------------- player ---------------- */
 function showCtrl(autohide) {
@@ -278,7 +358,9 @@ function openPlayer(id, name, rtTicks, kicker) {
     "<div class='pn'>" + esc(ptitle_txt) + "</div>";
   pfill.style.width = "0%"; ptime.textContent = "0:00";
   showCtrl(false); pMsg("loading…", 0);
-  api("/Users/" + UID + "/Items/" + id + "?Fields=MediaSources").then(function (it) {
+  var dT0 = now(), wasPre = !!preDetail[id];
+  takeDetail(id).then(function (it) {
+    perf("detail", now() - dT0, "&pre=" + (wasPre ? 1 : 0));
     var ms = (it.MediaSources || [])[0] || {};
     ccMsId = ms.Id;
     subStreams = (ms.MediaStreams || []).filter(function (s) { return s.Type === "Subtitle"; });
@@ -302,6 +384,7 @@ function openPlayer(id, name, rtTicks, kicker) {
 }
 function startAt(ms) {
   resumeOpen = false; resumeBox.style.display = "none"; pMsg("loading…", 0);
+  playT0 = now(); seekT0 = 0;
   if (dp) {
     posBase = 0; video.src = staticUrl();
     if (ms) video.addEventListener("loadedmetadata", function seekOnce() {
@@ -357,6 +440,7 @@ video.addEventListener("play", function () { ppp.innerHTML = ICON_PAUSE; drawAud
 video.addEventListener("pause", function () { ppp.innerHTML = ICON_PLAY; drawAudLabel(); if (inPlayer) saveProgress(false); });
 function togglePause() { if (video.paused) video.play(); else video.pause(); showCtrl(true); }
 function seek(delta) {
+  seekT0 = now();
   var target = Math.max(0, logicalPos() + delta * 1000);
   if (logicalDur) target = Math.min(target, logicalDur - 3000);
   if (dp) { // native seek on range-served original file
@@ -382,7 +466,17 @@ video.addEventListener("progress", function () {
   try { if (video.buffered.length && video.duration) pbuf.style.width = (video.buffered.end(video.buffered.length - 1) / video.duration * 100) + "%"; } catch (e) { }
 });
 video.addEventListener("waiting", function () { pMsg("buffering…", 0); });
-video.addEventListener("playing", function () { pstate.style.display = "none"; if (inPlayer) playStarted = true; });
+var playT0 = 0, seekT0 = 0;
+video.addEventListener("playing", function () {
+  pstate.style.display = "none";
+  if (!inPlayer) return;
+  playStarted = true;
+  if (playT0) { perf("play", now() - playT0, "&dp=" + (dp ? 1 : 0)); playT0 = 0; }
+  else if (seekT0) { perf("seek", now() - seekT0, "&dp=" + (dp ? 1 : 0)); seekT0 = 0; }
+});
+video.addEventListener("seeked", function () {  // a native seek inside the buffer fires no "playing"
+  if (inPlayer && seekT0 && !video.paused) { perf("seek", now() - seekT0, "&dp=1"); seekT0 = 0; }
+});
 // leaving the app (Home / power) mid-episode still records where it got to
 window.addEventListener("pagehide", function () { if (inPlayer) saveProgress(true); });
 document.addEventListener("visibilitychange", function () { if (document.hidden && inPlayer) saveProgress(true); });
@@ -544,7 +638,9 @@ function ccEl(n) {
   }
   return ccEls[n];
 }
-function hideCc(from) { for (var i = from || 0; i < ccEls.length; i++) ccEls[i].style.display = "none"; }
+function hideCc(from) {
+  for (var i = from || 0; i < ccEls.length; i++) { ccEls[i].style.display = "none"; ccEls[i]._css = null; }
+}
 // All cues active at ms, as boxes to draw. Free-flowing cues sharing alignment + margins stack in one box
 // (earliest-started nearest the anchored edge, as libass stacks collisions); \pos cues get their own box.
 // Identical text at the same place (layered border/fill copies) is drawn once.
@@ -571,10 +667,10 @@ function ccBoxes(cues, ms) {
 function renderCc() {
   if (!ccOn || !ccCues) return;
   var boxes = ccBoxes(ccCues, logicalPos()), n;
-  for (n = 0; n < boxes.length; n++) {
-    var el = ccEl(n);
-    el.style.cssText = cueCss(boxes[n].c);
-    el.innerHTML = boxes[n].html;
+  for (n = 0; n < boxes.length; n++) {  // timeupdate fires ~4x/s: touch the DOM only on change
+    var el = ccEl(n), css = cueCss(boxes[n].c);
+    if (el._css !== css) { el.style.cssText = css; el._css = css; }
+    if (el._html !== boxes[n].html) { el.innerHTML = boxes[n].html; el._html = boxes[n].html; }
   }
   hideCc(n);
 }
@@ -623,7 +719,8 @@ function openItem(it) {
   spin.style.display = "block";
   if (it.Id === "sports-tile") { spin.style.display = "none"; stack.pop();
     location.href = "sports.html?cb=" + Date.now() + "&back=" + encodeURIComponent(location.href); return; }
-  var req;
+  var req, t0 = now();
+  function shown(kind) { perf("lib", now() - t0, "&w=" + kind); perfPosters(t0, kind); }
   if (it.Type === "Movie" || it.Type === "Episode" || it.Type === "Video") {
     spin.style.display = "none"; stack.pop();
     curItem = it;
@@ -632,13 +729,16 @@ function openItem(it) {
         " · Season " + it.ParentIndexNumber + " · Episode " + it.IndexNumber : "") : ""); return;
   }
   if (it.Type === "Series") req = api("/Shows/" + it.Id + "/Seasons?userId=" + UID + "&Fields=PrimaryImageAspectRatio").then(function (r) {
-    r.Items.forEach(function (s) { if (!s.SeriesId) s.SeriesId = it.Id; }); render(r.Items, it.Name); });
+    r.Items.forEach(function (s) { if (!s.SeriesId) s.SeriesId = it.Id; }); render(r.Items, it.Name); shown("seasons"); });
   else if (it.Type === "Season") req = api("/Shows/" + it.SeriesId + "/Episodes?seasonId=" + it.Id + "&userId=" + UID + "&Fields=Overview&enableUserData=true").then(function (r) {
-    render(r.Items, (it.SeriesName ? it.SeriesName + " — " : "") + it.Name); });
-  else req = api("/Users/" + UID + "/Items?ParentId=" + it.Id + "&SortBy=SortName&enableUserData=true&Recursive=" +
-    (it.CollectionType === "movies" ? "true" : "false")).then(function (r) {
+    render(r.Items, (it.SeriesName ? it.SeriesName + " — " : "") + it.Name); shown("episodes"); });
+  else {
+    var pre = preLists[it.Id]; delete preLists[it.Id];
+    req = (pre ? pre.catch(function () { return api(libPath(it)); }) : api(libPath(it))).then(function (r) {
+      spin.style.display = "none";
       r.Items = r.Items.filter(function (x) { return x.Type !== "Folder" && x.Type !== "CollectionFolder"; });
-      render(r.Items, it.Name); });
+      render(r.Items, it.Name); shown(pre ? "library-pre" : "library"); });
+  }
   req.catch(function (e) { stack.pop(); topbar.textContent = "Error: " + e.message; });
 }
 function back() {
@@ -677,16 +777,17 @@ document.addEventListener("keydown", function (e) {
   }
   var first = grid.children[0];
   var per = Math.max(1, first ? Math.floor(grid.clientWidth / first.offsetWidth) : 6);
-  if (e.key === "ArrowRight") { sel = Math.min(sel + 1, items.length - 1); draw(); }
-  else if (e.key === "ArrowLeft") { sel = Math.max(sel - 1, 0); draw(); }
-  else if (e.key === "ArrowDown") { sel = Math.min(sel + per, items.length - 1); draw(); }
-  else if (e.key === "ArrowUp") { sel = Math.max(sel - per, 0); draw(); }
+  if (/^Arrow/.test(e.key)) perfKey(now());
+  if (e.key === "ArrowRight") moveSel(sel + 1);
+  else if (e.key === "ArrowLeft") moveSel(sel - 1);
+  else if (e.key === "ArrowDown") moveSel(sel + per);
+  else if (e.key === "ArrowUp") moveSel(sel - per);
   else if (e.key === "Enter" || e.key === "MediaPlayPause") { if (items[sel]) openItem(items[sel]); }
   else if (e.key === "GoBack" || e.key === "Escape" || e.key === "Backspace" || e.key === "BrowserBack") back();
 });
 grid.addEventListener("click", function (e) {
   var c = e.target.closest ? e.target.closest(".card, .ep") : null;
-  if (c) { sel = +c.getAttribute("i"); draw(); openItem(items[sel]); }
+  if (c) { moveSel(+c.getAttribute("i")); openItem(items[sel]); }
 });
 
 (function () { var s = document.createElement("script");
@@ -694,6 +795,8 @@ grid.addEventListener("click", function (e) {
 api("/Users/" + UID + "/Views").then(function (r) {
   r.Items.unshift({ Id: "sports-tile", Name: "Sports", Type: "SportsTile" });
   render(r.Items);
+  perf("home", now());  // ms since the page started loading
+  prefetchLibs(r.Items);
 })
   .catch(function (e) { topbar.textContent = "Error: " + e.message; });
 </script></body></html>
