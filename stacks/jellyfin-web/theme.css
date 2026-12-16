@@ -1,0 +1,126 @@
+/* blacklodge Jellyfin web theme: the TV client's look (tv-launcher/static/jellyfin.html)
+   on top of Jellyfin's light theme. Built + applied by apply.py, which boosts every
+   selector so it wins over whichever theme a device picked. Colors:
+     page #dfe3ec + white pinstripes   text #1d2740 / #5f6a85   bar #d6dae4 -> #a4abba
+     gel blue #8fc0ff -> #3f83e4        focus ring rgba(63,131,228,.85)              */
+
+/* ---- page ---- */
+html, .backgroundContainer:not(.withBackdrop) {
+  background-color: #dfe3ec;
+  background-image: repeating-linear-gradient(180deg, rgba(255,255,255,.34) 0 3px, rgba(255,255,255,0) 3px 6px);
+}
+.backgroundContainer.withBackdrop { background-color: rgba(223,227,236,.86); }
+html, body, button, input, select, textarea, .emby-button, .emby-tab-button {
+  font-family: "Lucida Grande", "Lucida Sans", "Helvetica Neue", Helvetica, "Noto Sans", Arial, sans-serif;
+}
+html, .page, .itemDetailPage { color: #1d2740; }
+.secondaryText, .fieldDescription, .cardText-secondary, .listItemBodyText.secondary,
+.itemMiscInfo, .itemMiscInfo-primary, .itemMiscInfo-secondary { color: #5f6a85; }
+
+/* ---- top bar: brushed aqua ---- */
+/* not .semiTransparent: that is the header over a playing video, keep it Jellyfin's */
+.skinHeader-withBackground:not(.semiTransparent) {
+  background: linear-gradient(#d6dae4, #b8becb 55%, #a4abba);
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+  border-bottom: 1px solid #8891a3;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 2px 8px rgba(20,30,60,.35);
+  color: #1f2740;
+}
+.skinHeader-withBackground:not(.semiTransparent) .headerButton,
+.skinHeader-withBackground:not(.semiTransparent) .pageTitle {
+  color: #1f2740; text-shadow: 0 1px 0 rgba(255,255,255,.65);
+}
+.skinHeader-withBackground:not(.semiTransparent) .pageTitle { font-weight: bold; }
+.pageTitleWithDefaultLogo {  /* the stock logo is white text: draw the title like the TV's bar */
+  background-image: none; width: auto; height: auto; display: flex; align-items: center;
+}
+.pageTitleWithDefaultLogo::before {
+  content: "Jellyfin"; font-size: 1.35em; font-weight: bold; letter-spacing: .01em;
+  color: #1f2740; text-shadow: 0 1px 0 rgba(255,255,255,.65);
+}
+.layout-tv .pageTitleWithDefaultLogo::before { content: none; }
+.emby-tab-button { color: #41507a; font-weight: bold; text-shadow: 0 1px 0 rgba(255,255,255,.6); }
+.emby-tab-button-active, .emby-tab-button.show-focus:focus { color: #2f6fd0; }
+.emby-tab-button-active { border-bottom: 3px solid #3f83e4; }
+
+/* ---- headings ---- */
+.sectionTitle, .itemName, .listItemBodyText, .cardText { color: #1d2740; }
+.sectionTitle { font-weight: bold; text-shadow: 0 1px 0 rgba(255,255,255,.7); }
+.sectionTitleTextButton .material-icons { color: #3f83e4; }
+
+/* ---- posters / cards ---- */
+.cardScalable, .cardImageContainer, .cardContent, .cardOverlayContainer { border-radius: 12px; }
+.cardScalable { box-shadow: 0 3px 10px rgba(20,30,60,.28); }
+.card:focus .cardScalable, .card.show-focus:focus .cardScalable,
+.card:focus-within .cardScalable {
+  box-shadow: 0 0 0 4px rgba(63,131,228,.85), 0 0 18px rgba(63,131,228,.55), 0 3px 10px rgba(20,30,60,.28);
+}
+.cardBox-focustransform { transition: transform .15s; }
+.cardImageContainer.defaultCardBackground { background: linear-gradient(160deg, #f2f5fa, #c4cdde); color: #5f6a85; }
+.itemProgressBar { background: rgba(0,0,0,.35); border-radius: 3px; overflow: hidden; }
+.itemProgressBarForeground { background: linear-gradient(#8fc0ff, #3f83e4); }
+.playedIndicator, .countIndicator, .indicator {
+  background: linear-gradient(#8fc0ff, #3f83e4); color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 3px rgba(0,20,60,.4);
+}
+
+/* ---- buttons: pills ---- */
+.raised, .fab, .button-alt, a[data-role=button] {
+  background: linear-gradient(#f4f6fb, #ccd2e2); color: #41507a;
+  border-radius: 999px; box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 1px 3px rgba(20,30,60,.3);
+}
+.raised:focus, .fab:focus, .button-alt:focus { background: linear-gradient(#e9edf6, #bfc7da); }
+.button-submit, .raised.button-submit, .emby-button.button-submit {
+  background: linear-gradient(#8fc0ff, #3f83e4); color: #fff; border-radius: 999px;
+  text-shadow: 0 1px 1px rgba(0,30,90,.45);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 2px 6px rgba(0,20,60,.4);
+}
+.button-submit:focus, .button-submit:hover { background: linear-gradient(#a4ccff, #4a8deb); }
+.detailButton, .btnPlay.detailButton {
+  background: linear-gradient(#f4f6fb, #ccd2e2); color: #41507a; border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 1px 3px rgba(20,30,60,.3);
+}
+.detailButton.btnPlay, .mainDetailButtons .btnPlay {
+  background: linear-gradient(#8fc0ff, #3f83e4); color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 2px 6px rgba(0,20,60,.4);
+}
+.detailButton-icon { color: inherit; }
+.paper-icon-button-light:focus, .paper-icon-button-light:hover { color: #2f6fd0; }
+
+/* ---- sheets, dialogs, drawer ---- */
+.dialog, .actionSheet, .nowPlayingContextMenu {
+  background: linear-gradient(#eef1f8, #c9d0e0); color: #1d2740; border-radius: 16px;
+  box-shadow: 0 8px 30px rgba(0,10,40,.5), inset 0 1px 0 #fff;
+}
+.dialog.dialog-fullscreen { border-radius: 0; }
+.actionSheetMenuItem:hover, .actionSheetMenuItem:focus, .listItem:focus {
+  background: linear-gradient(#8fc0ff, #3f83e4); color: #fff;
+}
+.mainDrawer { background: linear-gradient(90deg, #eef1f8, #dfe3ec); border-right: 1px solid #aab3c5; }
+.navMenuOption { color: #1d2740; border-radius: 0 999px 999px 0; }
+.navMenuOption-selected { background: linear-gradient(#8fc0ff, #3f83e4) !important; color: #fff; }
+.navMenuOption-selected .navMenuOptionIcon { color: #fff; }
+
+/* ---- form fields ---- */
+.emby-input, .emby-textarea, .emby-select-withcolor {
+  background: #fff; color: #1d2740; border: 1px solid #aab3c5; border-radius: 8px;
+  box-shadow: inset 0 1px 3px rgba(20,30,60,.18);
+}
+.emby-input:focus, .emby-textarea:focus, .emby-select-withcolor:focus { border-color: #3f83e4; }
+.emby-checkbox:checked + span + .checkboxOutline { background: linear-gradient(#8fc0ff, #3f83e4); border-color: #3f83e4; }
+.emby-checkbox:checked + span + .checkboxOutline .checkboxIcon-checked { color: #fff; }
+
+/* ---- item detail page ---- */
+.detailPagePrimaryContainer, .detailPageSecondaryContainer { color: #1d2740; }
+.noBackdropTransparency .detailPagePrimaryContainer,
+.noBackdropTransparency .detailPageSecondaryContainer { background-color: transparent; }
+.detailRibbon { background: linear-gradient(rgba(238,241,248,.92), rgba(201,208,224,.92));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 2px 8px rgba(20,30,60,.25); }
+.layout-mobile .detailRibbon { background: transparent; box-shadow: none; }
+.detailImageContainer .card .cardScalable { box-shadow: 0 6px 18px rgba(20,30,60,.4); }
+
+/* ---- scrollbars (desktop only, like Jellyfin's own: phones keep overlay scrollbars) ---- */
+.layout-desktop ::-webkit-scrollbar { width: 10px; height: 10px; }
+.layout-desktop ::-webkit-scrollbar-thumb { background: linear-gradient(90deg, #c4cbda, #9aa4ba); border-radius: 999px;
+  border: 2px solid #dfe3ec; }
+.layout-desktop ::-webkit-scrollbar-track { background: transparent; box-shadow: none; }

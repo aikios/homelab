@@ -10,3 +10,6 @@
 !*/README.md
 !*/docker-compose.yml
 !*/*.env.example
+# jellyfin-web is web-client styling, not a container: its source is tracked
+!jellyfin-web/*.css
+!jellyfin-web/*.py

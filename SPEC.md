@@ -231,6 +231,14 @@ two-host move for no user-visible gain).
    `jf_url.txt` out first: it was the only backup on 2026-10-26) and vega's
    `~/vizio_recon/scratchpad`.
 
+## Jellyfin web look (2026-12-16, with the user)
+- The web client and phone apps match the TV client: `stacks/jellyfin-web/` (theme.css,
+  built and set as Branding Custom CSS by apply.py; why the selectors are boosted is in
+  its README). Self-hosted, no external theme or CDN.
+- Poster badges (Jellyfin Enhanced): only resolution, critic/community score on movies
+  and series, and Just Added / New Release. Set in the plugin config and the user's
+  JE settings; backup of the previous plugin config at `~/je-config-backup-2026-12-16.json`.
+
 ## Open / to decide later
 - **Rotate the Jellyfin API key** — it sat hardcoded in the pre-import reencode
   scripts (plaintext on two hosts); treat as exposed now that history is clean.

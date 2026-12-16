@@ -36,6 +36,8 @@ or bulky state.
 - **homeassistant** — Home Assistant (`host` network, `privileged`); all state in
   `./config`. See its README for the portability rationale + migration steps.
 - **openclaw** — openclaw gateway + cli (prebuilt `openclaw:local` image).
+- **jellyfin-web** — not a container: the Jellyfin web/phone client's look (the TV
+  client's aqua style), set as the server's Custom CSS by `apply.py`. See its README.
 
 ## Recreate a stack on a host
 ```sh
