@@ -76,6 +76,22 @@ class Jellyfin:
         return {s["NowPlayingItem"]["Id"] for s in self._j("GET", "/Sessions")
                 if s.get("NowPlayingItem")}
 
+    def ids_by_path(self) -> dict[str, str]:
+        """file path -> item id, for every movie and episode."""
+        out = self._j("GET", "/Items", params={
+            "userId": self.admin_user_id(), "Recursive": "true",
+            "IncludeItemTypes": "Movie,Episode", "Fields": "Path",
+        })
+        return {it["Path"]: it["Id"] for it in out.get("Items", []) if it.get("Path")}
+
+    def refresh_streams(self, item_id: str) -> None:
+        """Re-read one item's files (its subtitle sidecars) without touching metadata,
+        images, resume position or a playback in progress. Needed after a sidecar is
+        added, renamed or replaced: left to the file watcher, the external track can
+        drop out of the item."""
+        self._j("POST", f"/Items/{item_id}/Refresh",
+                params={"MetadataRefreshMode": "Default", "ImageRefreshMode": "None"})
+
     def refresh(self, item_id: str | None = None) -> None:
         if item_id:
             self._j("POST", f"/Items/{item_id}/Refresh",

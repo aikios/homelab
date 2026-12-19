@@ -11,9 +11,15 @@ homelab_core.subtitles.pick_primary, the same rule media-transcoder uses.
 
 Whatever the source, the track we add is normalised to a styled .ass: yellow fill,
 black outline, Helvetica, italic (tweak via MEDIA_CONCIERGE_SUBS_* in .env), written
-as a sidecar `<video stem>.<lang>.default.ass` that Jellyfin lists as the default
-track. The video file itself is never rewritten, so the mp4 that media-transcoder
-makes for the TV stays direct-playable. The same styled .ass is what `burn` bakes in.
+as two sidecars next to the video:
+  `<stem>.<lang>.styled.ass`   full house style (libass clients, jellyfin-web, our TV page)
+  `<stem>.<lang>.default.srt`  the same cues as SRT with <font color><i> tags; the
+                               DEFAULT track, because every client direct-plays SRT
+                               (ASS on a client without libass means a burn-in
+                               transcode, and video transcoding is off here)
+Release / online source subs are kept as they are, as plain fallbacks. The video file
+itself is never rewritten, so the mp4 that media-transcoder makes for the TV stays
+direct-playable. The same styled .ass is what `burn` bakes in.
 """
 from __future__ import annotations
 
@@ -86,9 +92,49 @@ STYLED_TITLE = "English (styled)"  # legacy: the title of a styled track muxed i
 
 
 def styled_sidecar(video: str, lang: str = "en") -> Path:
-    """Where our styled track lives: next to the video, flagged default for Jellyfin."""
+    """Where our full-style .ass lives, next to the video. NOT flagged default: a
+    client without an ASS renderer (Jellyfin for Android TV / Fire TV with libass off,
+    Roku, ...) can only get it burned in, i.e. a video transcode, which is off on this
+    server, so a default .ass is a playback error there."""
+    p = Path(video)
+    return p.with_name(f"{p.stem}.{lang}.styled.ass")
+
+
+def legacy_styled_sidecar(video: str, lang: str = "en") -> Path:
+    """Where the styled .ass used to live (before 2026-12-19), flagged default."""
     p = Path(video)
     return p.with_name(f"{p.stem}.{lang}.default.ass")
+
+
+def compat_sidecar(video: str, lang: str = "en") -> Path:
+    """The default track: the house style as SRT (colour + italic tags), which every
+    client plays as a plain text track, no transcode."""
+    p = Path(video)
+    return p.with_name(f"{p.stem}.{lang}.default.srt")
+
+
+def our_ass_all(video: str, lang: str = "en") -> list[Path]:
+    """This video's styled .ass sidecars: under the current name, the legacy
+    default-flagged name, or a transcoder's own name (`x.eng.ass` with our style)."""
+    found = [side for side in (styled_sidecar(video, lang), legacy_styled_sidecar(video, lang))
+             if side.exists()]
+    p = Path(video)
+    for f in sorted(p.parent.glob(glob_escape(p.stem) + ".*.ass")):
+        tags = f.name[len(p.stem) + 1:].lower().split(".")[:-1]
+        if f not in found and tags and _lang_match(tags[0], lang) and _ours(str(f)):
+            found.append(f)
+    return found
+
+
+def our_ass(video: str, lang: str = "en") -> Path | None:
+    """The one to use of our_ass_all (current name first)."""
+    found = our_ass_all(video, lang)
+    return found[0] if found else None
+
+
+def glob_escape(s: str) -> str:
+    """A literal for Path.glob (film names carry [1080p] and the like)."""
+    return re.sub(r"([\[\]*?])", r"[\1]", s)
 
 
 def _style_line_of(sub_path: str) -> str | None:
@@ -127,8 +173,8 @@ def _current_style_line(video: str) -> str | None:
 def needs_restyle(video: str, lang: str = "en") -> bool:
     """True if our styled track (sidecar, or a legacy one muxed into an mkv) doesn't
     match the current house style."""
-    side = styled_sidecar(video, lang)
-    cur = _style_line_of(str(side)) if side.exists() else _current_style_line(video)
+    side = our_ass(video, lang)
+    cur = _style_line_of(str(side)) if side else _current_style_line(video)
     return cur is None or cur != _style_line()
 
 
@@ -173,7 +219,7 @@ def pick_source(video: str, lang: str = "en") -> tuple[str, str] | None:
     ('embedded', rel_index) | ('sidecar', path) | ('online', path).
     Tries release-bundled options before going online."""
     info = probe(video)
-    if styled_sidecar(video, lang).exists():
+    if our_ass(video, lang):
         return ("done", "")
     for e in info["embedded"]:
         if e["codec"] == "ass" and e["title"] == STYLED_TITLE:
@@ -333,21 +379,82 @@ def to_styled_ass(sub_or_video: str, embedded_rel_index: str | None = None,
 # ───────────────────────────  attach  ───────────────────────────
 
 def write_sidecar(video: str, ass_path: str, lang: str = "en") -> str:
-    """Install a styled .ass as the video's default sidecar track (replacing an older
-    one). The video is not touched. Returns the sidecar path."""
+    """Install a styled .ass as the video's styled sidecar (replacing an older one,
+    the legacy default-flagged name included) and write the default SRT from it. The
+    video is not touched. Returns the .ass sidecar path."""
     dest = styled_sidecar(video, lang)
     os.replace(ass_path, dest)
+    for old in our_ass_all(video, lang):  # legacy / transcoder-named copies
+        if old != dest:
+            old.unlink(missing_ok=True)
+    write_compat_srt(str(dest), str(compat_sidecar(video, lang)))
     return str(dest)
 
 
+_FONT_ATTR = re.compile(r'\s(?:face|size)="[^"]*"', re.IGNORECASE)
+_BARE_FONT = re.compile(r"<font>(.*?)</font>", re.DOTALL | re.IGNORECASE)
+
+
+def ass_to_compat_srt(ass_text_srt: str) -> str:
+    """Tidy ffmpeg's ASS->SRT output for players: keep colour and <i>/<b>/<u>, drop
+    `face` (clients don't have the font) and `size` (ffmpeg writes the ASS pixel size,
+    54, which HTML-style renderers read as the largest font size)."""
+    text = _FONT_ATTR.sub("", ass_text_srt)
+    return _BARE_FONT.sub(r"\1", text)
+
+
+def write_compat_srt(ass_path: str, dest: str) -> str:
+    """The house-style .ass as a default SRT (atomic: a reader never sees half a file)."""
+    tmp = Path(dest).with_name("." + Path(dest).name + ".tmp")  # dotfile: Jellyfin skips it
+    r = subprocess.run([CFG.ffmpeg, "-v", "error", "-y", "-i", ass_path, "-f", "srt", str(tmp)],
+                       capture_output=True, text=True, check=False)
+    if r.returncode != 0 or not tmp.exists():
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"ass->srt convert failed: {r.stderr[-400:]}")
+    tmp.write_text(ass_to_compat_srt(tmp.read_text(encoding="utf-8", errors="replace")),
+                   encoding="utf-8")
+    os.replace(tmp, dest)
+    return dest
+
+
+def ensure_compat(video: str, lang: str = "en") -> list[str]:
+    """Bring an already-styled video to the current layout: the .ass under its
+    styled (non-default) name and a default SRT no older than it. Returns what
+    changed (empty: nothing to do, or no styled .ass to work from)."""
+    found = our_ass_all(video, lang)
+    if not found:
+        return []
+    done = []
+    dest = styled_sidecar(video, lang)
+    if found[0] != dest:
+        os.replace(found[0], dest)
+        done.append(f"{found[0].name} -> {dest.name}")
+    for extra in found[1:]:
+        extra.unlink(missing_ok=True)
+        done.append(f"removed duplicate {extra.name}")
+    srt = compat_sidecar(video, lang)
+    if not srt.exists() or srt.stat().st_mtime < dest.stat().st_mtime:
+        write_compat_srt(str(dest), str(srt))
+        done.append(f"wrote {srt.name}")
+    return done
+
+
+def library_videos(roots: list[str]) -> list[str]:
+    out = []
+    for root in roots:
+        for f in Path(root).rglob("*"):
+            if f.suffix.lower() in _VIDEO_EXT and f.is_file() and ".subbed." not in f.name:
+                out.append(str(f))
+    return sorted(out)
+
+
 def cleanup_online(sub_path: str) -> None:
-    """Drop the intermediates of an online fetch (the downloaded .srt and its
-    .synced re-timing) once the styled sidecar exists, so they don't show up as
-    extra tracks."""
+    """After an online fetch: keep the sub we styled from (the re-timed .synced copy
+    when there is one) as the plain fallback track, and drop the raw download it was
+    re-timed from, whose timing is off."""
     p = Path(sub_path)
-    orig = p.with_name(p.name.replace(".synced", "")) if ".synced" in p.name else p
-    for f in {p, orig}:
-        f.unlink(missing_ok=True)
+    if ".synced" in p.name:
+        p.with_name(p.name.replace(".synced", "")).unlink(missing_ok=True)
 
 
 def burn_async(video: str, ass_path: str, job_id: str) -> None:

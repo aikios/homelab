@@ -365,9 +365,11 @@ function openPlayer(id, name, rtTicks, kicker) {
     ccMsId = ms.Id;
     subStreams = (ms.MediaStreams || []).filter(function (s) { return s.Type === "Subtitle"; });
     var def = null;
-    // default track (our styled sidecar) > English .ass (styled) > any English
-    subStreams.forEach(function (s) { if (s.IsDefault && !def) def = s; });
+    // this page draws .ass itself, so: English .ass (our full-style sidecar) > the
+    // default track (our SRT copy of it, for stock clients) > any English
+    subStreams.forEach(function (s) { if (!def && /\.styled\.ass$/i.test(s.Path || "")) def = s; });
     subStreams.forEach(function (s) { if (!def && /^en/i.test(s.Language || "") && /ass|ssa/i.test(s.Codec || "")) def = s; });
+    subStreams.forEach(function (s) { if (s.IsDefault && !def) def = s; });
     subStreams.forEach(function (s) { if (!def && /^en/i.test(s.Language || "")) def = s; });
     ccIdx = def ? subStreams.indexOf(def) : (subStreams.length ? 0 : -1);
     if (!subStreams.length) pMsg("no subtitle tracks", 2500);

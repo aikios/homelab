@@ -230,8 +230,8 @@ def run_attempts(attempts, labels, source, local_mp4, seek):
 
 def existing_sub_langs(outdir, base):
     """Languages that already have a sidecar for this video on the media host
-    (`<base>.<lang>[.flags].<ext>`), e.g. media-concierge's styled
-    `<base>.en.default.ass`. Those are never extracted again or overwritten."""
+    (`<base>.<lang>[.flags].<ext>`), e.g. media-concierge's
+    `<base>.en.styled.ass` / `<base>.en.default.srt`. Those are never extracted again or overwritten."""
     r = ssh("ls -1 " + shlex.quote(outdir))
     langs = set()
     for name in r.stdout.splitlines():
@@ -283,8 +283,10 @@ def extract_subs(source, streams, base, outdir, seek=False):
                 os.remove(t["local"])
         if not best:
             continue
-        # a styled track media-concierge muxed into an mkv keeps its default role
-        rname = (f"{base}.{lang}.default.ass" if best["title"] == STYLED_TITLE
+        # a styled track media-concierge muxed into an mkv goes under its styled name;
+        # media-concierge writes the default SRT from it (never a default .ass: a
+        # client without libass would need a burn-in transcode)
+        rname = (f"{base}.{lang}.styled.ass" if best["title"] == STYLED_TITLE
                  else f"{base}.{lang}.{best['ext']}")
         log(f"sub {lang}: track {best['index']} ({best['cues']} cues) of {len(ts)}")
         sidecars.append((best["local"], rname))

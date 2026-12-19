@@ -22,7 +22,7 @@ from .clients.arr import Radarr, Sonarr
 from .clients.jellyfin import Jellyfin
 from .clients.qbit import Qbit
 from .config import CFG
-from .tools import _attach_subs
+from .tools import _attach_subs, _refresh_item
 
 MAX_HIST = 40
 IDLE_EVICT = 30 * 60
@@ -325,6 +325,11 @@ def _reconcile_subs() -> None:
             continue
         src = subs.pick_source(path, "en")
         if src and src[0] == "done" and not subs.needs_restyle(path):
+            try:
+                if subs.ensure_compat(path):  # e.g. the transcoder re-delivered it
+                    _refresh_item(path)
+            except Exception as e:  # noqa: BLE001
+                _notify_owner(f"subtitle layout step failed for {title}: {e}")
             _mark_reconciled(path)
             continue
         try:

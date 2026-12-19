@@ -160,6 +160,32 @@ def _watched_cleanup() -> list[str]:
     return WatchedCleanup().run(Jellyfin(), _Radarr())
 
 
+def _subs_compat() -> list[str]:
+    """Every styled video gets the current subtitle layout (styled .ass, default SRT);
+    covers files the transcoder re-delivered and anything made before the layout."""
+    from . import subs
+    from .clients.jellyfin import Jellyfin
+    changed: dict[str, list[str]] = {}
+    lines = []
+    for video in subs.library_videos([CFG.media_movies, CFG.media_shows]):
+        try:
+            done = subs.ensure_compat(video)
+        except Exception as e:  # noqa: BLE001 — one bad file never stops the pass
+            lines.append(f"subs compat failed for {Path(video).name}: {e}")
+            continue
+        if done:
+            changed[video] = done
+    if changed:
+        jf = Jellyfin()
+        ids = jf.ids_by_path()
+        for video, done in changed.items():
+            if video in ids:
+                jf.refresh_streams(ids[video])
+            lines.append(f"subs {Path(video).name}: {'; '.join(done)}")
+    lines.append(f"subs compat: {len(changed)} video(s) updated")
+    return lines
+
+
 def _empty_trash() -> str:
     p = subprocess.run([str(Path(sys.executable).with_name("trash-empty")), "-f"],
                        check=False, capture_output=True, text=True, timeout=600)
@@ -175,7 +201,7 @@ def _dm(text: str) -> None:
 def main() -> None:
     before = disk.free_gb()
     lines = []
-    for step in (ensure_import_settings, _watched_cleanup, _empty_trash):
+    for step in (ensure_import_settings, _subs_compat, _watched_cleanup, _empty_trash):
         try:
             r = step()
             lines += r if isinstance(r, list) else [r]

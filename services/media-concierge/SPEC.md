@@ -158,7 +158,8 @@ MEDIA_CONCIERGE_MODEL=claude-sonnet-5
 If the owner doesn't specify, assume:
 - quality **1080p** (Radarr/Sonarr profile `HD-1080p`)
 - audio **English**
-- subtitles **English**, **soft** (styled `.ass` sidecar flagged default, not burned)
+- subtitles **English**, **soft**, not burned: styled `.ass` sidecar + a default `.srt` copy of it
+  (see "Subtitle layout")
 - after a download that pushes free space < `MEDIA_CONCIERGE_MIN_FREE_GB`, the agent first proposes
   a reclaim (watched → oldest-added) and asks once; on repeat low-space it just does it.
 
@@ -354,8 +355,8 @@ The two used to fight: soft subs were muxed into the video, which needs an mkv, 
 attaching subs to a transcoder-made mp4 remuxed it back to mkv (not direct-playable
 on the TV), and the transcoder never retried. Now mp4 is the final format and
 subtitles always live beside the video:
-- soft subs = `<stem>.<lang>.default.ass` (house style); the video is never
-  rewritten. Jellyfin lists it as the default track and the TV player prefers it.
+- soft subs = `<stem>.<lang>.styled.ass` (house style) + `<stem>.<lang>.default.srt`;
+  the video is never rewritten. See "Subtitle layout".
 - With several tracks in the language, the primary one (most dialogue; never forced
   / signs & songs; plain over SDH on a tie) is used: `homelab_core.subtitles`,
   shared with media-transcoder. Cue counts come from the mkv statistics tag when
@@ -379,3 +380,34 @@ the same download -> import -> subs path as `add_magnet`. `search_indexers` runs
 the free-text search alone. Tests: `tests/test_indexer_search.py`.
 
 The owner DM has one reader since news-notifier was removed (2026-10-28): this bot.
+
+## Subtitle layout (2026-12-19)
+
+Problem: the styled `.ass` used to be the default track (`.en.default.ass`). Jellyfin
+for Android TV / Fire TV (0.20) only takes ASS as a real track with its "Direct play
+ASS subtitles" (libass) setting on, which is off by default; otherwise its device
+profile asks for ASS burn-in, i.e. a video transcode, and video transcoding is off for
+this server's user, so the movie fails to start (Better Luck Tomorrow, whose only
+track was our `.eng.ass`). Movies that also had an `.srt` played, but with the plain
+SRT, so no house style.
+
+Layout now, per video and language:
+- `<stem>.<lang>.default.srt`: DEFAULT. The house style as SRT: ffmpeg's ASS->SRT
+  gives `<font color="#ffff00"><i>..</i></font>`; `face`/`size` are dropped (no client
+  has the font; `size="54"` is the ASS pixel size, which HTML-style renderers read as
+  the biggest font). Every client direct-plays SRT; ExoPlayer renders the colour and
+  italic. Outline, font and size come from the client's own subtitle settings.
+- `<stem>.<lang>.styled.ass`: the full style, not default. Picked by hand on clients
+  with libass, by jellyfin-web, and first by our TV page (which draws ASS itself).
+- release / online source subs stay as they are, as plain fallbacks (online: the
+  `.synced` re-timed copy is kept, the raw download dropped).
+
+`subs.ensure_compat` migrates a video (legacy `.default.ass` or transcoder-named
+`.eng.ass` with our style -> `.styled.ass`, writes / refreshes the SRT when it's older
+than the .ass); the 6 h housekeeping pass runs it on the whole library and then
+refreshes the changed items one by one (`Jellyfin.refresh_streams`, Default mode, no
+metadata/images), so the external tracks don't drop out. First run: 33 videos;
+backup of every sidecar before it: blacklodge `~/backups/subs-sidecars-2026-12-19.tgz`.
+Verified by replaying the Android TV 0.20.2 device profile in PlaybackInfo (libass
+off): Better Luck Tomorrow goes from a transcode URL with ASS `Encode` to direct play
+with the SRT as the default track.

@@ -472,6 +472,17 @@ def attach_subs(video_path: str, lang: str = "en", mode: str = "soft") -> str:
     return _attach_subs(video_path, lang, mode, ctx.channel_id())
 
 
+def _refresh_item(video_path: str) -> None:
+    """Have Jellyfin re-read one video's sidecars (after we renamed or added one)."""
+    try:
+        jf = Jellyfin()
+        item = jf.ids_by_path().get(video_path)
+        if item:
+            jf.refresh_streams(item)
+    except Exception as e:  # noqa: BLE001 — the 6 h housekeeping pass refreshes it too
+        print(f"refresh {video_path}: {e}", flush=True)
+
+
 def _attach_subs(video_path: str, lang: str, mode: str, channel_id: int) -> str:
     p = Path(video_path)
     if not p.is_file():
@@ -485,10 +496,14 @@ def _attach_subs(video_path: str, lang: str, mode: str, channel_id: int) -> str:
     kind, ref = src
     if kind == "done":
         if not subs.needs_restyle(video_path, lang):
+            done = subs.ensure_compat(video_path, lang)
+            if done:
+                _refresh_item(video_path)
+                return f"{p.name}: styled {lang} track updated ({'; '.join(done)})."
             return f"{p.name} already has the current styled {lang} track."
         # style is stale (e.g. font changed): restyle from our existing styled track
-        side = subs.styled_sidecar(video_path, lang)
-        kind, ref = ("sidecar", str(side)) if side.exists() else ("embedded", "0")
+        side = subs.our_ass(video_path, lang)
+        kind, ref = ("sidecar", str(side)) if side else ("embedded", "0")
     note = {"embedded": "embedded track (release-synced)",
             "sidecar": "release sidecar (synced)",
             "online": "fetched online — check timing"}[kind]
@@ -510,8 +525,9 @@ def _attach_subs(video_path: str, lang: str, mode: str, channel_id: int) -> str:
             print(f"attach_subs: jellyfin refresh failed: {e}", flush=True)
         _log("attach_subs", video=video_path, sidecar=final, lang=lang, mode="soft",
              source=kind)
-        return (f"Added styled {lang} subs as {Path(final).name} (default track; "
-                f"video untouched). source: {note}.")
+        return (f"Added styled {lang} subs: {subs.compat_sidecar(video_path, lang).name} "
+                f"(default, plays everywhere) + {Path(final).name} (full style); "
+                f"video untouched. source: {note}.")
 
     j = jobs.create("burn", p.name, channel_id, video=video_path, lang=lang)
     subs.burn_async(video_path, ass, j.id)

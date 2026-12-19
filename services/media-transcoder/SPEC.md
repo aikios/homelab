@@ -71,7 +71,7 @@ job is never claimed half-written.
   aac 256k; before 2026-11-19 only the default track survived and the original was deleted); extract text subs as sidecars (one read for all
   tracks; ONE per language, the primary track via `homelab_core.subtitles`; a
   language that already has a sidecar, e.g. media-concierge's styled
-  `<stem>.en.default.ass`, is left alone); upload;
+  `<stem>.en.styled.ass` / `.en.default.srt`, is left alone); upload;
   **byte-verify the remote size before removing the original**; refresh Jellyfin.
 
 ## Config (gitignored `.env`, see `.env.example`)

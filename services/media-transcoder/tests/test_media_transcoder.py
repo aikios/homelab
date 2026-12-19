@@ -266,10 +266,10 @@ class ExtractSubsTest(unittest.TestCase):
                                existing="x.en.default.ass\nx.mkv\nother.en.srt\n")
         self.assertEqual([r for _, r in got], ["x.es.srt"])
 
-    def test_concierge_styled_track_keeps_default_role(self):
+    def test_concierge_styled_track_gets_styled_name(self):
         streams = [self.st(2, "eng", "English (styled)", codec="ass")]
         got = self.run_extract(streams, {2: 800})
-        self.assertEqual([r for _, r in got], ["x.en.default.ass"])
+        self.assertEqual([r for _, r in got], ["x.en.styled.ass"])
 
 
 class OverwriteGuardTest(unittest.TestCase):
