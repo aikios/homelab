@@ -285,7 +285,8 @@ def grab_indexer_result(result_id: str, kind: str = "auto", title_hint: str | No
     Args:
         result_id: the id from the search output, e.g. "i3".
         kind: "movie", "show", or "auto".
-        title_hint: override the parsed title only if the release name is junk.
+        title_hint: override the parsed title only if the release name is junk. For a
+            movie always include the year: "Title (Year)", plus "tmdb:ID" if known.
         subs_lang / subs_mode: as for add_magnet.
     """
     r = indexer_search.recall(result_id)
@@ -300,11 +301,12 @@ def grab_indexer_result(result_id: str, kind: str = "auto", title_hint: str | No
         ih, _ = _magnet_info(src)
         return _start_manual(lambda q, tag: q.add_url(src, category=MANUAL_CATEGORY,
                                                      save_path=CFG.media_downloads, tags=tag),
-                             label, ih, kind, title_hint, subs_lang, subs_mode, source="indexer")
+                             label, ih, kind, title_hint, subs_lang, subs_mode, source="indexer",
+                             release=r.get("title") or "")
     return _start_manual(lambda q, tag: q.add_file(src, category=MANUAL_CATEGORY,
                                                   save_path=CFG.media_downloads, tags=tag),
                          label, (r.get("infoHash") or "").lower() or None, kind, title_hint,
-                         subs_lang, subs_mode, source="indexer")
+                         subs_lang, subs_mode, source="indexer", release=r.get("title") or "")
 
 
 # ─────────────────────────────  MUTATE  ─────────────────────────────
@@ -345,7 +347,8 @@ def add_magnet(magnet: str, title_hint: str | None = None, kind: str = "auto",
 
     Args:
         magnet: a magnet:?xt=urn:btih:... link, or an http(s) URL to a .torrent file.
-        title_hint: override the parsed title only when the torrent name is garbage.
+        title_hint: override the parsed title only when the torrent name is garbage. For a
+            movie always include the year: "Title (Year)", plus "tmdb:ID" if known.
         kind: "movie", "show", or "auto" (infer from the torrent title).
         subs_lang: ISO language for the styled subtitle track (default en).
         subs_mode: "soft" (mux, default) or "burn".
@@ -360,13 +363,21 @@ def add_magnet(magnet: str, title_hint: str | None = None, kind: str = "auto",
     label = title_hint or dn or (ih[:12] if ih else "torrent")
     return _start_manual(lambda q, tag: q.add_url(magnet, category=MANUAL_CATEGORY,
                                                  save_path=CFG.media_downloads, tags=tag),
-                         label, ih, kind, title_hint, subs_lang, subs_mode, source="magnet")
+                         label, ih, kind, title_hint, subs_lang, subs_mode, source="magnet",
+                         release=dn or "")
 
 
 def _start_manual(add, label: str, ih: str | None, kind: str, title_hint: str | None,
-                  subs_lang: str, subs_mode: str, source: str) -> str:
+                  subs_lang: str, subs_mode: str, source: str, release: str = "") -> str:
     """Hand a torrent to qBittorrent under a job tag; the poller then downloads,
     identifies, files it into the library, adds subs and scans (the "magnet" job)."""
+    if kind == "movie" and (title_hint or release):
+        # settle which film it is before downloading, while he's here to answer
+        ident = organize.identify(release or label, title_hint, "movie")
+        if ident.confidence == "ambiguous":
+            return organize.ambiguous_message(ident) + " Ask him; nothing was downloaded."
+        if ident.tmdb_id:  # the import must land on the same film
+            title_hint = f"{ident.title} ({ident.year}) tmdb:{ident.tmdb_id}"
     tag = "mb-" + uuid.uuid4().hex[:8]
     q = Qbit()
     q.add_category(MANUAL_CATEGORY, CFG.media_downloads)
@@ -424,14 +435,16 @@ def import_file(path: str, kind: str = "auto", title_hint: str | None = None,
     Args:
         path: absolute path to the file or folder (often under /media/downloads).
         kind: "movie", "show", or "auto".
-        title_hint: override if the filename is garbage.
+        title_hint: override if the filename is garbage; "Title (Year) tmdb:ID" is exact.
         confirmed: set True only after the user confirms the identification.
     """
-    ident = organize.identify(path, title_hint)
+    ident = organize.identify(path, title_hint, kind)
     if kind == "movie" and ident.kind != "movie":
         ident.kind = "movie"
     if kind == "show" and ident.kind != "episode":
         ident.kind = "episode"
+    if ident.kind == "movie" and ident.confidence == "ambiguous":
+        return organize.ambiguous_message(ident) + " Ask him; nothing was moved."
     if not confirmed:
         cand = "\n".join(f"    - {c}" for c in ident.candidates[:4])
         return (f"Identified as {ident.kind}: **{ident.title} ({ident.year})** "

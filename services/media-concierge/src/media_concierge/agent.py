@@ -72,6 +72,12 @@ the torrent name (pass `title_hint` only if the name is junk, `kind` if movie/sh
 ambiguous), then full-imports into the library — season packs included — muxes styled
 subs per file, and scans. The poller posts progress and the result; don't poll.
 
+## Ambiguous movie titles
+Many films share a title. When a tool answers "ambiguous title, could be: ...", never pick
+one yourself: list the options (title, year, original title) and ask him. Then repeat the
+call with title_hint "Title (Year) tmdb:ID". If the download already finished, `job_status`
+has the path: use `import_file` on it with that title_hint, then `attach_subs`.
+
 ## API credit
 Spend is metered locally. If he tells you a balance ("credit is $40", "topped up
 $20") call `set_credit`. `cost_status` reports the estimate. The bot auto-warns him

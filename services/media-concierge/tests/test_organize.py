@@ -59,6 +59,100 @@ class PickHit(Base):
         self.assertEqual(organize.identify("x.mkv", "Heat Part 1").title, "Heat")
 
 
+def film(title, year, tmdb, original=None, alt=()):
+    return {"title": title, "year": year, "tmdbId": tmdb, "originalTitle": original or title,
+            "alternateTitles": [{"title": a} for a in alt]}
+
+
+ANNO = film("Ritual", 2000, 39056, "\u5f0f\u65e5", ["Shiki-Jitsu"])
+RITUALS = [film("The Ritual", 2025, 1278950), film("The Ritual", 2017, 2), ANNO,
+           film("The Ritual Killer", 2023, 4), film("Ritual", 2002, 5)]
+
+
+class SameTitle(Base):
+    """Films sharing a title: the owner is asked, never the first hit."""
+
+    def test_bare_title_is_ambiguous_and_lists_the_films(self):
+        self.lookup = RITUALS
+        ident = organize.identify("x.mkv", "Ritual", "movie")
+        self.assertEqual(ident.confidence, "ambiguous")
+        msg = organize.ambiguous_message(ident)
+        self.assertIn("Ritual (2000) / \u5f0f\u65e5 [tmdb:39056]", msg)
+        self.assertIn("The Ritual (2025)", msg)
+        self.assertNotIn("Killer", msg)
+
+    def test_a_long_list_says_how_many_are_left_out(self):
+        self.lookup = [film("Ritual", 1980 + n, n) for n in range(1, 14)]
+        msg = organize.ambiguous_message(organize.identify("x.mkv", "Ritual", "movie"))
+        self.assertIn("and 3 more", msg)
+
+    def test_year_from_the_release_name_when_the_hint_has_none(self):
+        self.lookup = RITUALS
+        ident = organize.identify("Ritual.2000.1080p.BluRay.x264-GRP", "Ritual", "movie")
+        self.assertEqual((ident.tmdb_id, ident.confidence), (39056, "matched"))
+
+    def test_same_title_and_year_is_still_ambiguous(self):
+        self.lookup = [ANNO, film("Ritual", 2000, 7)]
+        self.assertEqual(organize.identify("x.mkv", "Ritual (2000)", "movie").confidence, "ambiguous")
+
+    def test_exact_title_beats_one_with_an_article(self):
+        self.lookup = [film("The Ritual", 2000, 8), ANNO]
+        self.assertEqual(organize.identify("x.mkv", "Ritual (2000)", "movie").tmdb_id, 39056)
+
+    def test_tmdb_id_settles_it(self):
+        terms = []
+        organize.Radarr.return_value.lookup.side_effect = lambda t: terms.append(t) or [ANNO]
+        ident = organize.identify("x.mkv", "Ritual (2000) tmdb:39056")
+        self.assertEqual((ident.kind, ident.tmdb_id, terms), ("movie", 39056, ["tmdb:39056"]))
+
+    def test_alternate_title(self):
+        self.lookup = [ANNO]
+        self.assertEqual(organize.identify("Shiki-Jitsu.2000.mkv").tmdb_id, 39056)
+
+    def test_year_one_off_is_accepted_but_not_a_different_film(self):
+        self.lookup = [film("Better Luck Tomorrow", 2003, 14290)]
+        self.assertEqual(organize.identify("Better.Luck.Tomorrow.2002.mkv").tmdb_id, 14290)
+        self.assertEqual(organize.identify("Better.Luck.Tomorrow.1990.mkv").confidence, "ambiguous")
+
+    def test_number_in_the_title_is_not_a_year(self):
+        self.lookup = [film("2001: A Space Odyssey", 1968, 62), film("ONE: A Space Odyssey", 2001, 9)]
+        self.assertEqual(organize.identify("x.mkv", "2001 A Space Odyssey", "movie").tmdb_id, 62)
+        self.lookup = [film("Blade Runner 2049", 2017, 335984)]
+        self.assertEqual(organize.identify("x.mkv", "Blade Runner 2049", "movie").tmdb_id, 335984)
+
+    def test_unidentified_movie_without_a_year_is_not_filed(self):
+        self.lookup = []
+        src = self.download("whatever")
+        with self.assertRaisesRegex(ValueError, "couldn't identify"):
+            organize.import_download(str(src), None, "movie")
+        self.assertTrue((src / "whatever.mkv").exists())
+
+
+class AskBeforeDownload(Base):
+    def start(self, **kw):
+        from media_concierge import tools
+        added = []
+        with mock.patch.object(tools, "Qbit"), mock.patch.object(tools, "_log"), \
+                mock.patch.object(tools.jobs, "create") as create:
+            create.return_value.id = "j"
+            msg = tools._start_manual(lambda *a: added.append(a), "Ritual", None, "movie",
+                                      "Ritual", "en", "soft", source="indexer", **kw)
+        return msg, added, create
+
+    def test_ambiguous_title_downloads_nothing(self):
+        self.lookup = RITUALS
+        msg, added, create = self.start()
+        self.assertIn("nothing was downloaded", msg)
+        self.assertEqual(added, [])
+        create.assert_not_called()
+
+    def test_resolved_film_is_pinned_for_the_import(self):
+        self.lookup = RITUALS
+        _, added, create = self.start(release="Ritual.2000.1080p.BluRay")
+        self.assertEqual(len(added), 1)
+        self.assertEqual(create.call_args.kwargs["title_hint"], "Ritual (2000) tmdb:39056")
+
+
 class ImportDownload(Base):
     def test_files_the_part_it_was_asked_for(self):
         res = organize.import_download(str(self.download("a")), "BOCCHI THE ROCK! Recap Part 1", "movie")

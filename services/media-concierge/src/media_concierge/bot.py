@@ -484,7 +484,7 @@ def _finish_magnet(j: jobs.Job, t: dict) -> None:
         res = organize.import_download(content, title_hint=j.detail.get("title_hint"),
                                        kind_hint=j.detail.get("media_kind", "auto"))
     except Exception as e:  # noqa: BLE001
-        jobs.update(j.id, state="error", last_report=f"import failed: {e}")
+        jobs.update(j.id, state="error", last_report=f"import failed: {e} (files left at {content})")
         _notify(j.channel_id, f"⚠️ {j.title}: import failed — {e}\n(files left at {content})")
         return
     try:

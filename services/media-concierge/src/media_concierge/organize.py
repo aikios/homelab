@@ -60,22 +60,82 @@ def _part_of(name: str) -> int | None:
     return int(n) if n.isdigit() else _PART_WORDS[n]
 
 
-def _pick_movie_hit(hits: list[dict], name: str) -> dict | None:
-    """Choose the lookup hit for `name`, or None when the parts make it ambiguous.
+def _norm(title: str) -> str:
+    """Title for comparison: case, punctuation and "&" folded."""
+    t = (title or "").casefold().replace("&", " and ").replace("'", "").replace("\u2019", "")
+    return " ".join(re.sub(r"[\W_]+", " ", t).split())
 
-    guessit drops "Part N" from the title it parses, so the lookup returns every part
-    in arbitrary order: the first hit can be a different movie that would overwrite
-    this one's library slot."""
+
+def _no_article(norm: str) -> str:
+    return re.sub(r"^(?:the|a|an) (?=.)", "", norm)
+
+
+def _pick_movie_hit(hits: list[dict], name: str, title: str,
+                    year: int | None) -> tuple[dict | None, list[dict]]:
+    """Choose the lookup hit for a movie: (hit, []), or (None, the films it could be).
+
+    Never "the first hit": Radarr orders by popularity, so a bare "Ritual" returned
+    The Ritual (2025) for Anno's Ritual (2000). A hit is taken only when its title
+    matches and nothing else in the results fits as well."""
     want = _part_of(name)
     if want is not None:
+        # guessit drops "Part N" from the title it parses, so match the part itself
         for h in hits:
             if _part_of(h["title"]) == want:
-                return h
-        return next((h for h in hits if _part_of(h["title"]) is None), None)
-    top_part = _part_of(hits[0]["title"])
-    if top_part is not None and any(_part_of(h["title"]) not in (None, top_part) for h in hits):
-        return None
-    return hits[0]
+                return h, []
+        hits = [h for h in hits if _part_of(h["title"]) is None]
+        if not hits:
+            return None, []
+    else:
+        top_part = _part_of(hits[0]["title"])
+        if top_part is not None and any(_part_of(h["title"]) not in (None, top_part) for h in hits):
+            return None, hits
+
+    # the whole name is a title ("2001 A Space Odyssey"): its number isn't a year
+    whole = [h for h in hits if _norm(h["title"]) == _norm(name)]
+    if whole and year is not None and str(year) in _norm(name).split():
+        return (whole[0], []) if len(whole) == 1 else (None, whole)
+
+    key = _norm(title)
+    exact = [h for h in hits if _norm(h["title"]) == key]
+    loose = [h for h in hits if _no_article(_norm(h["title"])) == _no_article(key)]
+    alt = [h for h in hits if key in {_norm(h.get("originalTitle") or ""),
+                                     *(_norm(a.get("title") or "") for a in h.get("alternateTitles") or [])}]
+    if year is None:
+        fits = loose or alt or hits
+        return (fits[0], []) if len(fits) == 1 else (None, fits)
+    # release years are often one off (festival vs. general release)
+    for slack in (0, 1):
+        for tier in (exact, loose, alt):
+            near = [h for h in tier if abs((h.get("year") or 0) - year) <= slack]
+            if near:
+                return (near[0], []) if len(near) == 1 else (None, near)
+    if len(hits) == 1 and abs((hits[0].get("year") or 0) - year) <= 1:
+        return hits[0], []
+    return None, loose or alt or hits
+
+
+def _candidate(h: dict) -> dict:
+    c = {"title": h["title"], "year": h.get("year"), "tmdbId": h.get("tmdbId")}
+    if h.get("originalTitle") and h["originalTitle"] != h["title"]:
+        c["originalTitle"] = h["originalTitle"]
+    return c
+
+
+MAX_LISTED = 10  # films named in the question
+
+
+def ambiguous_message(ident: Identity) -> str:
+    """The question to put to the owner, with what to pass back once he answers."""
+    names = "; ".join(
+        f"{c['title']} ({c.get('year') or 'no year'})"
+        + (f" / {c['originalTitle']}" if c.get("originalTitle") else "")
+        + (f" [tmdb:{c['tmdbId']}]" if c.get("tmdbId") else "")
+        for c in ident.candidates[:MAX_LISTED])
+    if len(ident.candidates) > MAX_LISTED:
+        names += f"; and {len(ident.candidates) - MAX_LISTED} more"
+    return (f"ambiguous title, could be: {names or 'nothing that matches'}. "
+            'Say which with title_hint, e.g. "Title (Year) tmdb:ID".')
 
 
 def _existing_videos(folder: Path) -> list[Path]:
@@ -89,23 +149,45 @@ def _check_movie_slot(ident: Identity, folder: Path) -> None:
     (any extension: the transcoder turns .mkv into .mp4). Raised before anything moves,
     so the download stays put and the caller reports it."""
     if ident.confidence == "ambiguous":
-        names = ", ".join(str(c["title"]) for c in ident.candidates)
-        raise ValueError(f"ambiguous title, could be: {names}. Say which with title_hint.")
+        raise ValueError(ambiguous_message(ident))
+    if ident.year is None:  # lookup failed or found nothing: don't file as "Title (None)"
+        raise ValueError(f"couldn't identify {ident.title!r}. "
+                         'Say which with title_hint, e.g. "Title (Year) tmdb:ID".')
     existing = _existing_videos(folder)
     if existing:
         raise FileExistsError(f"already in the library, not overwriting: {existing[0]}")
 
 
-def identify(path: str, title_hint: str | None = None) -> Identity:
+_TMDB_RE = re.compile(r"\btmdb(?:id)?[:=\-](\d+)\b", re.IGNORECASE)
+
+
+def identify(path: str, title_hint: str | None = None, kind_hint: str = "auto") -> Identity:
+    """Work out what a file / release name is. `title_hint` may carry a `tmdb:ID`, which
+    settles a movie outright; `kind_hint` ("movie") keeps guessit from reading a title
+    like "Blade Runner 2049" as an episode."""
     p = Path(path)
     vid = _biggest_video(p)
+    tmdb = _TMDB_RE.search(title_hint or "")
+    if tmdb:
+        title_hint = _TMDB_RE.sub("", title_hint or "").strip(" []()-")
+        # the strip above can take the ")" of "Title (Year)" with it; guessit doesn't mind
     name_for_guess = title_hint or (vid.name if vid else p.name)
-    g = guessit(name_for_guess)
+    opts = {"type": "movie"} if tmdb or kind_hint == "movie" else {}
+    g = guessit(name_for_guess, opts)
     kind = "episode" if g.get("type") == "episode" or g.get("episode") else "movie"
+    if opts:
+        kind = "movie"
+    year = g.get("year")
+    if kind == "movie" and year is None:
+        # a hint without a year ("Ritual"): the release name usually has it
+        for other in (vid.name if vid else "", p.name):
+            year = guessit(other, {"type": "movie"}).get("year") if other else None
+            if year is not None:
+                break
     ident = Identity(
         kind=kind,
         title=str(g.get("title") or title_hint or p.stem),
-        year=g.get("year"),
+        year=year,
         season=g.get("season"),
         episode=g.get("episode") if isinstance(g.get("episode"), int) else None,
         resolution=g.get("screen_size"),
@@ -114,18 +196,27 @@ def identify(path: str, title_hint: str | None = None) -> Identity:
     # confirm against the arr metadata proxies
     try:
         if kind == "movie":
-            term = f"{ident.title} {ident.year}" if ident.year else ident.title
-            hits = Radarr().lookup(term)[:5]
-            ident.candidates = [{"title": h["title"], "year": h.get("year"),
-                                 "tmdbId": h.get("tmdbId")} for h in hits]
-            if hits:
-                best = _pick_movie_hit(hits, name_for_guess)
-                if best is None:
-                    ident.confidence = "ambiguous"
-                else:
-                    ident.title, ident.year = best["title"], best.get("year")
-                    ident.tmdb_id = best.get("tmdbId")
-                    ident.confidence = "matched"
+            if tmdb:
+                hits = Radarr().lookup(f"tmdb:{tmdb.group(1)}")
+                best, fits = (hits[0], []) if hits else (None, [])
+            else:
+                term = f"{ident.title} {ident.year}" if ident.year else ident.title
+                hits = Radarr().lookup(term)
+                best, fits = (_pick_movie_hit(hits, name_for_guess, ident.title, ident.year)
+                              if hits else (None, []))
+                if best is None and title_hint and title_hint != term:
+                    # "2001 A Space Odyssey" is parsed as year 2001: look it up as written
+                    again = Radarr().lookup(title_hint)
+                    if again:
+                        best, more = _pick_movie_hit(again, title_hint, ident.title, ident.year)
+                        hits, fits = hits or again, fits or more
+            ident.candidates = [_candidate(h) for h in fits or hits]
+            if best is not None:
+                ident.title, ident.year = best["title"], best.get("year")
+                ident.tmdb_id = best.get("tmdbId")
+                ident.confidence = "matched"
+            elif hits or tmdb:
+                ident.confidence = "ambiguous"
         else:
             hits = Sonarr().lookup(ident.title)[:5]
             ident.candidates = [{"title": h["title"], "year": h.get("year"),
@@ -248,7 +339,7 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
     if not vids:
         raise ValueError(f"no video file found under {path}")
 
-    ident = identify(path, title_hint)
+    ident = identify(path, title_hint, kind_hint)
     if kind_hint == "movie":
         ident.kind = "movie"
     elif kind_hint in ("show", "episode"):

@@ -210,6 +210,13 @@ himself, `add_magnet` bypasses the arrs entirely:
    torrent from qBittorrent (files were moved, not copied — avoids the dangling-seed
    `file_open` errors), and triggers a Jellyfin scan.
 
+**Which film:** a movie is never filed under "the first lookup hit" (that is how Anno's
+Ritual (2000) became The Ritual (2025), subs included). The title has to match and be the
+only fit; the year comes from the hint, else from the release name, and may be one off.
+Otherwise the tool returns the candidates with TMDB ids and the owner is asked, before the
+download when `kind` is "movie", else at import (files stay put). `title_hint` accepts
+`Title (Year) tmdb:ID`, which settles it outright. Shows still take Sonarr's first hit.
+
 Note: magnet imports are **not** tracked by Radarr/Sonarr (they never grabbed them),
 so they appear in Jellyfin but not in the arr library views.
 
