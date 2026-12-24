@@ -10,7 +10,8 @@ or bulky state.
 ## Stacks
 - **arr-stack** — radarr, sonarr, prowlarr, qbittorrent, jellyseerr
   (linuxserver.io + jellyseerr images). Each app keeps its config in a sibling
-  bind mount; `/media` is mounted for library + downloads. `.env.example` records
+  bind mount; `/media` is mounted for library + downloads. Radarr and Sonarr mount it
+  `rslave` so the on-demand NFS mount at `/media/vega` shows up inside them. `.env.example` records
   the credential surface (the apps generate their own API keys on first run).
   **qBittorrent is VPN-only.** It runs with `network_mode: service:gluetun`, so
   its only route out is gluetun's Mullvad WireGuard tunnel (`SERVER_CITIES=Dallas TX`),

@@ -21,7 +21,7 @@ services:
       - TZ=America/Chicago
     volumes:
       - ./radarr:/config
-      - /media:/media
+      - /media:/media:rslave
     ports:
       - "7878:7878"
     extra_hosts:
@@ -37,7 +37,7 @@ services:
       - TZ=America/Chicago
     volumes:
       - ./sonarr:/config
-      - /media:/media
+      - /media:/media:rslave
     ports:
       - "8989:8989"
     extra_hosts:

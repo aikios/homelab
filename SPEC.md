@@ -149,6 +149,20 @@ Conventions the TV stack breaks from the rest (on purpose):
 Per-service SPEC.md has the details; `tv-launcher/SPEC.md` carries the client-deploy
 runbook (edit page → push → pull → cache-bust → `tv_launch.js launch`).
 
+## Media storage on two hosts (2026-12-24, with the user)
+One Jellyfin (blacklodge), two disks. vega exports `/srv/media` over NFSv4 to
+blacklodge only (`/etc/exports.d/media.exports`, `all_squash` to uid 1000), and
+blacklodge mounts it at `/media/vega`. Movies and Shows each have a folder on both
+hosts; Radarr and Sonarr have both as root folders, blacklodge first.
+- The fstab entry is `x-systemd.automount` + `softerr`: with vega off, reads fail
+  after a timeout instead of hanging blacklodge or blocking its boot.
+- Playback from vega goes through blacklodge. vega is on WiFi: 26 MB/s read,
+  47 MB/s write measured over NFS.
+- Move a title between hosts by changing its root folder in Radarr/Sonarr with
+  "move files", so their database follows.
+- media-concierge still files everything on blacklodge (first root folder, one
+  directory per kind); choosing a host is not built yet.
+
 ## Restructure (2026-10-26, agreed with the user; DONE same day, all verified live)
 All steps below are complete on both hosts. Old names survive only in
 `deploy/renames.yml` (kept so a stale checkout can still migrate) and in history.
