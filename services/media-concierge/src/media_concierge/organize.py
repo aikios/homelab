@@ -15,6 +15,7 @@ from pathlib import Path
 
 from guessit import guessit
 
+from . import join
 from .clients.arr import Radarr, Sonarr
 from .config import CFG
 
@@ -33,6 +34,7 @@ class Identity:
     episode: int | None = None
     tmdb_id: int | None = None
     tvdb_id: int | None = None
+    runtime: int | None = None     # minutes, from the matched film
     resolution: str | None = None
     source: str | None = None
     confidence: str = "guess"      # guess | matched
@@ -214,6 +216,7 @@ def identify(path: str, title_hint: str | None = None, kind_hint: str = "auto") 
             if best is not None:
                 ident.title, ident.year = best["title"], best.get("year")
                 ident.tmdb_id = best.get("tmdbId")
+                ident.runtime = best.get("runtime")
                 ident.confidence = "matched"
             elif hits or tmdb:
                 ident.confidence = "ambiguous"
@@ -257,6 +260,34 @@ def clean_junk(root: str) -> list[str]:
     return removed
 
 
+def _file_movie(vids: list[Path], ident: Identity, op) -> tuple[Path, str, list[Path]]:
+    """File a movie download as Title (Year): (folder, the library file, the
+    source file or files). Several are parts: joined into one file, themselves left where
+    they are; see join.py."""
+    base = f"{_safe(ident.title)} ({ident.year})"
+    folder = Path(CFG.media_movies) / base
+    _check_movie_slot(ident, folder)
+    files = join.movie_files(vids, ident.runtime)
+    folder.mkdir(parents=True, exist_ok=True)
+    if len(files) > 1:
+        dest = folder / f"{base}.mkv"
+        try:
+            join.join(files, dest)
+        except Exception:
+            if not any(folder.iterdir()):
+                folder.rmdir()
+            raise
+        return folder, str(dest), files
+    dest = folder / f"{base}{files[0].suffix.lower()}"
+    op(str(files[0]), str(dest))
+    return folder, str(dest), files
+
+
+def _left_behind(src: Path) -> list[str]:
+    """Videos still in a download after its import, samples aside."""
+    return [str(p.relative_to(src)) for p in _video_files(src)] if src.is_dir() else []
+
+
 def import_file(path: str, ident: Identity, copy: bool = False) -> dict:
     """Move/copy the identified video (+ sibling subs) into the library. Returns result dict."""
     src = Path(path)
@@ -264,25 +295,26 @@ def import_file(path: str, ident: Identity, copy: bool = False) -> dict:
     if not vid:
         raise ValueError(f"no video file found under {path}")
 
+    op = shutil.copy2 if copy else shutil.move
+    joined: list[str] = []
     if ident.kind == "movie":
-        folder = Path(CFG.media_movies) / f"{_safe(ident.title)} ({ident.year})"
-        base = f"{_safe(ident.title)} ({ident.year})"
-        _check_movie_slot(ident, folder)
+        folder, dest, files = _file_movie(_video_files(src) or [vid], ident, op)
+        base, moved = folder.name, [dest]
+        joined = [f.name for f in files] if len(files) > 1 else []
     else:
         se = f"S{ident.season or 1:02d}E{ident.episode or 1:02d}"
         folder = Path(CFG.media_shows) / _safe(ident.title) / f"Season {ident.season or 1:02d}"
         base = f"{_safe(ident.title)} - {se}"
-
-    folder.mkdir(parents=True, exist_ok=True)
-    dest_vid = folder / f"{base}{vid.suffix.lower()}"
-    if dest_vid.exists():
-        raise FileExistsError(f"already in the library, not overwriting: {dest_vid}")
-    op = shutil.copy2 if copy else shutil.move
-    op(str(vid), str(dest_vid))
-    moved = [str(dest_vid)]
+        folder.mkdir(parents=True, exist_ok=True)
+        dest_vid = folder / f"{base}{vid.suffix.lower()}"
+        if dest_vid.exists():
+            raise FileExistsError(f"already in the library, not overwriting: {dest_vid}")
+        op(str(vid), str(dest_vid))
+        moved = [str(dest_vid)]
 
     # carry sibling subtitle files, renamed to match + keep language suffix
-    for sib in vid.parent.iterdir():
+    # (not for joined parts: each part's subtitle covers only that part)
+    for sib in [] if joined else list(vid.parent.iterdir()):
         if sib.suffix.lower() in SUB_EXT and sib.is_file():
             lang = ""
             m = re.search(r"\.([a-z]{2,3})(\.forced)?" + re.escape(sib.suffix) + r"$", sib.name, re.I)
@@ -294,7 +326,7 @@ def import_file(path: str, ident: Identity, copy: bool = False) -> dict:
 
     junk = clean_junk(str(src)) if src.is_dir() else []
     return {"library_path": str(folder), "files": moved, "cleaned": junk,
-            "identity": ident.__dict__}
+            "joined": joined, "left_behind": _left_behind(src), "identity": ident.__dict__}
 
 
 # ───────────────  full-download import (single file OR season pack)  ───────────────
@@ -332,7 +364,8 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
                     copy: bool = False) -> dict:
     """File a finished download into the library. Unlike import_file this handles a
     multi-episode season pack: every episode video is placed as Title - SxxExx.ext.
-    For a movie, the biggest video is filed as Title (Year). Returns a result dict
+    A movie is filed as Title (Year), joined first when it comes in parts (join.py).
+    "left_behind" lists the videos that stayed in the download. Returns a result dict
     with every imported path so the caller can subtitle each one."""
     src = Path(path)
     vids = _video_files(src)
@@ -349,17 +382,16 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
     moved: list[str] = []
     imported: list[str] = []
     skipped: list[str] = []
+    joined: list[str] = []
 
     if ident.kind == "movie":
-        vid = max(vids, key=lambda p: p.stat().st_size)
-        folder = Path(CFG.media_movies) / f"{_safe(ident.title)} ({ident.year})"
-        base = f"{_safe(ident.title)} ({ident.year})"
-        _check_movie_slot(ident, folder)
-        folder.mkdir(parents=True, exist_ok=True)
-        dest = folder / f"{base}{vid.suffix.lower()}"
-        op(str(vid), str(dest))
-        moved.append(str(dest)); imported.append(str(dest))
-        _carry_subs(vid, folder, base, op, moved)
+        folder, dest, files = _file_movie(vids, ident, op)
+        moved.append(dest)
+        imported.append(dest)
+        if len(files) > 1:
+            joined = [f.name for f in files]
+        else:
+            _carry_subs(files[0], folder, folder.name, op, moved)
         library_path = str(folder)
     else:
         series = _safe(ident.title)
@@ -391,5 +423,18 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
         except OSError:
             pass
     return {"library_path": library_path, "files": moved, "imported": imported,
-            "skipped": skipped, "cleaned": junk, "identity": ident.__dict__,
+            "skipped": skipped, "cleaned": junk, "joined": joined,
+            "left_behind": _left_behind(src), "identity": ident.__dict__,
             "count": len(imported)}
+
+
+def leftovers_note(res: dict, where: str) -> str:
+    """What an import joined or did not take, for the owner ("" if nothing)."""
+    lines = []
+    if res.get("joined"):
+        lines.append(f"  joined {len(res['joined'])} parts into one file: {', '.join(res['joined'])} "
+                     f"(originals kept in {where})")
+    rest = [f for f in res.get("left_behind") or [] if Path(f).name not in (res.get("joined") or [])]
+    if rest:
+        lines.append(f"  ⚠️ NOT imported, still in {where}: {', '.join(rest)}")
+    return "\n".join(lines)

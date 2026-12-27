@@ -78,6 +78,12 @@ one yourself: list the options (title, year, original title) and ask him. Then r
 call with title_hint "Title (Year) tmdb:ID". If the download already finished, `job_status`
 has the path: use `import_file` on it with that title_hint, then `attach_subs`.
 
+## Movies that come as several files
+Parts that add up to the film are joined on import. When an import fails with "videos of
+similar size", nothing moved: show him the files and lengths and ask which one is the film
+(or whether they are separate films), then `import_file` that one file. When an import
+reports files NOT imported, tell him.
+
 ## API credit
 Spend is metered locally. If he tells you a balance ("credit is $40", "topped up
 $20") call `set_credit`. `cost_status` reports the estimate. The bot auto-warns him

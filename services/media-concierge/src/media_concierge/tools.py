@@ -456,8 +456,10 @@ def import_file(path: str, kind: str = "auto", title_hint: str | None = None,
     result = organize.import_file(path, ident)
     Jellyfin().refresh()
     _log("import_file", path=path, dest=result["library_path"])
-    return (f"Filed into {result['library_path']}\n  moved: "
+    note = organize.leftovers_note(result, path)
+    return (f"Filed into {result['library_path']}\n  files: "
             + ", ".join(Path(f).name for f in result["files"])
+            + (f"\n{note}" if note else "")
             + (f"\n  cleaned {len(result['cleaned'])} junk files" if result["cleaned"] else "")
             + "\n  Jellyfin scan triggered.")
 

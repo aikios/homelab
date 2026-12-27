@@ -500,6 +500,9 @@ def _finish_magnet(j: jobs.Job, t: dict) -> None:
             lines.append(f"  • {Path(p).name}: subtitle step failed — {e}")
     if res.get("skipped"):
         lines.append("  skipped (couldn't place): " + ", ".join(res["skipped"]))
+    note = organize.leftovers_note(res, content)
+    if note:
+        lines.append(note)
     try:
         Jellyfin().refresh()
         lines.append("Jellyfin scan triggered.")

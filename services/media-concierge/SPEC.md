@@ -86,7 +86,7 @@ the arrs' free-space check counts the full size. `housekeeping.py`:
   POST `RefreshMonitoredDownloads` to both arrs, and below `MEDIA_CONCIERGE_MIN_FREE_GB`
   DM the owner with free space and the biggest `/media/downloads` leftovers no torrent
   owns (untouched for a day). Leftovers are only listed, never deleted: some are
-  manual imports still waiting (Read or Die, 2026-12).
+  manual imports still waiting, or parts kept after a join.
 - Torrents of arr grabs need no pruning: both arrs have `removeCompletedDownloads` on
   and qBittorrent stops at ratio 0, so the arr deletes the torrent + data once imported.
 - blacklodge journald is capped at 10 MB (`/etc/systemd/journald.conf.d/size.conf`,
@@ -204,8 +204,8 @@ himself, `add_magnet` bypasses the arrs entirely:
 2. A `magnet` job is registered (`media_kind`, `title_hint`, subs prefs in detail).
 3. The poller reports progress, then on completion runs
    `organize.import_download()` — which, unlike `import_file`, files **every**
-   episode of a season pack as `Title - SxxExx.ext` (movies: biggest video as
-   `Title (Year)`), identifying via guessit + arr metadata lookup from the torrent
+   episode of a season pack as `Title - SxxExx.ext` (movies: one file as
+   `Title (Year)`, see "Movies in several files"), identifying via guessit + arr metadata lookup from the torrent
    name. It then adds styled subs per imported file, removes the now-emptied
    torrent from qBittorrent (files were moved, not copied — avoids the dangling-seed
    `file_open` errors), and triggers a Jellyfin scan.
@@ -216,6 +216,17 @@ only fit; the year comes from the hint, else from the release name, and may be o
 Otherwise the tool returns the candidates with TMDB ids and the owner is asked, before the
 download when `kind` is "movie", else at import (files stay put). `title_hint` accepts
 `Title (Year) tmdb:ID`, which settles it outright. Shows still take Sonarr's first hit.
+
+**Movies in several files (2026-12-27):** R.O.D - Read or Die is one film on TMDB but was
+released as OVA 1-3; the import filed the biggest file (part 3) as the film and said
+nothing about the others. `join.py` now compares files of similar size (>= half the
+biggest) with the film's runtime from Radarr: the biggest is the film if only it is about
+that long; files numbered 1..n that add up to it are joined (stream copy, plus the text
+subs all parts have) and the originals kept; anything else raises, nothing moves, and the
+owner is asked. Every import lists the videos it left behind. One joined file rather than
+Jellyfin `-partN` names because the TV page plays only part 1 and marks the whole movie
+watched after it, which starts the watched-cleanup clock. Movies grabbed through Radarr
+(`grab`) are imported by Radarr itself and don't go through this.
 
 Note: magnet imports are **not** tracked by Radarr/Sonarr (they never grabbed them),
 so they appear in Jellyfin but not in the arr library views.
