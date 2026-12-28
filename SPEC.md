@@ -174,6 +174,17 @@ hosts; Radarr and Sonarr have both as root folders, blacklodge first.
 - `deploy/smb-share.sh` shares vega's home folder over SMB, tailnet only, with keys and app
   credentials vetoed. The share has its own password (`sudo smbpasswd -a <user>`).
 
+## Working on two hosts (2026-12-28, with the user)
+One way: edit and commit on vega -> `deploy/ship.sh` -> each host's checkout (`apply.sh`).
+- Not through GitHub, so unpublished work can be deployed. Hosts can't push to GitHub.
+- `refs/homelab/deployed` on each host = last commit fully applied. A new host needs it set
+  once (`git update-ref refs/homelab/deployed HEAD`) when its services run the current code.
+- An encoding worker is not restarted (its claimed job would be orphaned); the next ship does it.
+- Stacks are only reported: their live copies are outside the repo, apply those by hand.
+- Unpublished branches: work in `git worktree add ../<dir> <branch>`, `ship.sh <branch>`.
+  It is merged into the host's main, which therefore can be ahead of the public main.
+- Edited on a host in an emergency? Commit there; the next ship lists it to cherry-pick here.
+
 ## Restructure (2026-10-26, agreed with the user; DONE same day, all verified live)
 All steps below are complete on both hosts. Old names survive only in
 `deploy/renames.yml` (kept so a stale checkout can still migrate) and in history.

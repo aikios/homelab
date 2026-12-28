@@ -5,6 +5,7 @@ Used by deploy/host-up.sh. The inventory is deploy/hosts/hosts.local.yml (real,
 gitignored) if present, else deploy/hosts/hosts.example.yml.
 
     _inventory.py <host> {services|stacks|address}
+    _inventory.py --hosts
 
 Prints space-separated services/stacks (one field), or the ssh address string.
 Exits non-zero (message on stderr) if the host or field is absent.
@@ -32,6 +33,9 @@ def main(argv: list[str]) -> int:
     path = inventory_path()
     data = yaml.safe_load(path.read_text()) or {}
     hosts = data.get("hosts") or {}
+    if host == "--hosts":
+        print(" ".join(hosts))
+        return 0
     entry = hosts.get(host)
     if entry is None:
         sys.stderr.write(

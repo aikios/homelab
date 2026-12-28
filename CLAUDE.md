@@ -1,9 +1,11 @@
 # homelab — working rules
 
 This repo is **homelab as code**. Read SPEC.md for architecture, decisions,
-and the migration plan. Develop here on the server (Remote-SSH); the running
-systemd services run from this checkout, so edit + `sudo systemctl restart <svc>`
-(or the next timer fire for oneshots) = deploy. Migrate one service at a time and
+and the migration plan. **Develop and commit on vega; blacklodge is deploy-only**
+(don't edit or commit in its checkout). `deploy/ship.sh` sends committed work to every
+host over ssh and restarts what changed (`-n` = plan only, `-y` = don't ask); `git push`
+to GitHub is separate, so ask before it. Services run from each host's checkout, so on vega
+an edit is live at the next restart. Migrate one service at a time and
 verify it live before starting the next.
 
 ## Hard rules
