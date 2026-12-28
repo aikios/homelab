@@ -163,6 +163,17 @@ hosts; Radarr and Sonarr have both as root folders, blacklodge first.
 - media-concierge still files everything on blacklodge (first root folder, one
   directory per kind); choosing a host is not built yet.
 
+## Host security and the Mac share (2026-12-28, with the user)
+- `deploy/harden.sh` (safe to re-run, undoes itself after 5 minutes unless `--confirm`ed):
+  key-only SSH, no root login, ufw default-deny, daily security updates, `.env` files 600.
+  The server runs it with `--lan-all` (Home Assistant and the TV need LAN discovery); vega
+  with `--lan 22/tcp --lan 8098/tcp --peer <server-ip>:2049/tcp`. The tailnet is always
+  allowed. A new service on vega that the LAN must reach needs its port added there.
+- Docker's published IPv4 ports bypass ufw, so they stay open to the LAN.
+- No router ports are open or needed: the site goes public through an outbound tunnel.
+- `deploy/smb-share.sh` shares vega's home folder over SMB, tailnet only, with keys and app
+  credentials vetoed. The share has its own password (`sudo smbpasswd -a <user>`).
+
 ## Restructure (2026-10-26, agreed with the user; DONE same day, all verified live)
 All steps below are complete on both hosts. Old names survive only in
 `deploy/renames.yml` (kept so a stale checkout can still migrate) and in history.
