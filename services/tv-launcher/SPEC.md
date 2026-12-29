@@ -61,9 +61,10 @@ uv run --no-sync python -m unittest discover -s services/tv-launcher/tests
 ```
 1. edit services/tv-launcher/static/*.html   (in the checkout)
 2. JS check: awk '/<script>/{f=1;next} /<\/script>/{f=0;next} f' FILE > c.js && node --check c.js
-3. commit + push; pull on blacklodge
-4. jellyfin.html changed? bump &v=N in services/tv-launcher/jf_url.txt (cache-bust);
+3. commit on vega; deploy/ship.sh      (pages are read from disk: nothing restarts)
+4. jellyfin.html changed? on blacklodge, bump &v=N in services/tv-launcher/jf_url.txt (cache-bust);
    sports.html is fetched with ?cb=Date.now() so it refreshes on next tile entry
+   steps 5-7 also run on blacklodge
 5. bash services/tv-launcher/scripts/alert_user.sh        # ping the user
 6. TV_IP=<tv> node services/tv-launcher/scripts/tv_launch.js launch "$(cat services/tv-launcher/jf_url.txt)" 4 3010
 7. verify: grep jellyfin.html services/tv-launcher/state/http.log | tail   (GET ...v=N)

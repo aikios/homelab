@@ -1,8 +1,7 @@
 """qBittorrent-wide status monitor.
 
-Driven by the bot poller each cycle (see bot._poll_once). Unlike the per-job
-notifications (which track only bot-initiated grabs/magnets and report library
-import + subtitles), this watches EVERY torrent in qBittorrent — however it was
+Driven by the bot poller each cycle (see bot._poll_once). Unlike `intake`
+(which tracks only bot-initiated downloads and reports library import + subtitles), this watches EVERY torrent in qBittorrent — however it was
 added — and emits owner DMs for:
 
   * added        — a torrent appears that we haven't seen before

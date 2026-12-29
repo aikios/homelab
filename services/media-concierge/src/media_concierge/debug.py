@@ -1,7 +1,7 @@
 """Local debug channel — talk to the LIVE media-concierge without Discord or a browser.
 
 The running bot (bot.py) listens on a unix socket at services/media-concierge/state/debug.sock
-when MEDIABOT_DEBUG_SOCK != 0. This client sends one prompt and prints the agent's
+when MEDIA_CONCIERGE_DEBUG_SOCK != 0. This client sends one prompt and prints the agent's
 reply. It runs the SAME agent turn and tools as a real owner DM (grab/remove/etc.
 actually execute, the cost meter records, the background poller tracks downloads) —
 only the Discord transport is skipped. The socket is local-only (0600); anyone who
@@ -30,7 +30,7 @@ def send(prompt: str) -> str:
         s.connect(str(SOCK))
     except OSError as e:
         return (f"cannot reach the media-concierge debug socket at {SOCK}: {e}\n"
-                f"(is media-concierge running with MEDIABOT_DEBUG_SOCK=1?)")
+                f"(is media-concierge running with MEDIA_CONCIERGE_DEBUG_SOCK=1?)")
     try:
         s.sendall(prompt.encode() + b"\n")
         s.shutdown(socket.SHUT_WR)

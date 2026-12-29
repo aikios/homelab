@@ -24,7 +24,7 @@ blacklodge (`:8100`, primary) and vega (`:8098`, fallback).
   of a real segment** with each plausible header set (Referer origin / page /
   +Origin). Image decoys are rejected; encrypted segments are taken on trust.
 - **Host priority:** per-host outcomes are kept (decayed ×0.85 per try) in
-  `state/host_stats.json` (gitignored) and sources are checked best-host-first,
+  `state/host_stats.json` (gitignored, `homelab_core.state`) and sources are checked best-host-first,
   so the first working stream usually lands in the first browser wave.
 - **Delegation:** if `STREAM_RESOLVER_DELEGATE` is set (blacklodge → vega), `/prepare` is
   forwarded there after a 1.5 s `/ping`; on failure it backs off 60 s and

@@ -156,7 +156,7 @@ def search_releases(title: str, kind: str, want_resolution: str = "1080p",
                     want_audio: str = "en", season: int | None = None,
                     episode: int | None = None, limit: int = 8,
                     year: int | None = None) -> str:
-    """Search indexers (incl. 1337x via Prowlarr) for downloadable releases. READ-ONLY.
+    """Search indexers (via Prowlarr) for downloadable releases. READ-ONLY.
 
     Adds the title to Radarr/Sonarr *unmonitored, no auto-search* so their parser can
     rank releases; nothing is downloaded. Present the results to the user and WAIT for
@@ -341,7 +341,7 @@ def add_magnet(magnet: str, title_hint: str | None = None, kind: str = "auto",
     """Download a magnet link (or http[s] .torrent URL) the owner found himself (e.g. on
     1337x, when the indexer search can't find it) and FULL-import it into the library:
     download -> identify from the torrent title -> file as Title (Year) / Season NN with
-    SxxExx names (handles season packs) -> mux styled subs per file -> Jellyfin scan.
+    SxxExx names (handles season packs) -> styled subs per file -> Jellyfin.
 
     Him handing you the link IS the go-ahead: the grab confirmation gate does not apply.
     The poller posts progress and the final result; do not poll it yourself.
@@ -352,7 +352,7 @@ def add_magnet(magnet: str, title_hint: str | None = None, kind: str = "auto",
             movie always include the year: "Title (Year)", plus "tmdb:ID" if known.
         kind: "movie", "show", or "auto" (infer from the torrent title).
         subs_lang: ISO language for the styled subtitle track (default en).
-        subs_mode: "soft" (mux, default) or "burn".
+        subs_mode: "soft" (sidecar, default) or "burn".
     """
     magnet = magnet.strip()
     is_url = magnet.lower().startswith(("http://", "https://"))

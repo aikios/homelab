@@ -10,23 +10,25 @@ with minimal user input.
 The owner tells it in plain language what to watch and how they want it
 (quality / audio language / subtitle language / burned or soft), and it does the
 whole pipeline: find → download → identify → rename into Jellyfin layout → attach
-subtitles → rescan → report. Plus: report what's in the library, and reclaim disk.
+subtitles → rescan → check → report. Plus: report what's in the library, and reclaim disk.
 
 ## Non-goals
 
 - No web UI. Discord only.
 - Not reimplementing torrent management — the existing *arr stack is the engine.
-- No local LLM. Uses the Anthropic API (`claude-sonnet-5`).
+- No local LLM. Uses the Anthropic API (`MEDIA_CONCIERGE_MODEL`; live: `claude-sonnet-5`,
+  default in the code: `claude-opus-5`).
 
-## Host facts (as of build)
+## Host facts (2026-12-29)
 
 - Ubuntu 22.04, 4 vCPU, 7 GB RAM, AMD Richland APU — **no usable HW video encoder**.
-- Single disk: `/` 109 G, ~41 G free. `/media/{JellyFin-Movies,JellyFin-Shows,downloads}`.
+- One 109 GB disk, shared by the system, `/media/{JellyFin-Movies,JellyFin-Shows}` and
+  `/media/downloads`. A second library on vega (920 GB) is mounted at `/media/vega`, on
+  demand: it can be off. The bot files everything on blacklodge.
 - ffmpeg/ffprobe: `/usr/lib/jellyfin-ffmpeg/{ffmpeg,ffprobe}` (full build, subtitle filters OK).
 - Docker services: prowlarr :9696, radarr :7878, sonarr :8989, qbittorrent :8080,
   jellyseerr :5055, jellyfin-mcp :8098 (read-only). Jellyfin (systemd) :8096.
-- Prowlarr → Radarr+Sonarr fullSync already configured. qBittorrent category `radarr`
-  (add `sonarr`, `manual`).
+- Prowlarr → Radarr+Sonarr fullSync. qBittorrent categories `radarr`, `sonarr`, `manual`.
 - the deploy user has passwordless sudo and docker group.
 
 ## Architecture
@@ -38,35 +40,60 @@ own the tool set. `pause_turn` is not expected (no server tools) but the loop mi
 history and can restart if it ever appears.
 
 ```
-Discord  ──►  bot.py (discord.py)  ──►  agent.py (anthropic SDK, tool_runner)
-                owner-gate                system prompt + @beta_tool registry
-                per-channel history        model = $MEDIA_CONCIERGE_MODEL (default claude-opus-5)
-                                              │
-   @beta_tool functions (src/media_concierge/tools.py) ──► thin API clients (src/media_concierge/clients/*)
-     find / get / queue_status / library_report
-     disk_report / reclaim_space
-     import_file (guessit + Radarr/Sonarr lookup) + junk cleanup
-     attach_subs: fetch (subliminal) / styled sidecar / burn (ffmpeg, bg job)
-     jellyfin_scan / remove
-     run_shell (arbitrary, logged) — covers the long tail / "full perms"
+Discord ──► bot.py ──────────► agent.py (Tool Runner) ──► tools.py (@beta_tool)
+            owner gate,         system prompt, turn caps        │ glue only
+            history, poller                                     ▼
+                │        intake.py    files enter the library ◄─┤
+                └──────► organize.py  what is it, where does it go (join.py: parts)
+      (every 45 s)       subs.py      find, style, sync, burn subtitles
+                         removal.py   titles leave the library ◄── housekeeping.py (timer)
+                         clients/*    Radarr, Sonarr, Prowlarr, qBittorrent, Jellyfin
+                         titles.py, trash.py, jobs.py, disk.py, homelab_core.state
 ```
 
 - **Sessions**: `bot.py` keeps a `list[MessageParam]` per Discord channel id (the
   runner keeps its own copy internally; we mirror it for continuity across messages).
   Trimmed to last ~40 turns; dropped after 30 min idle.
-- **Long jobs** (downloads, burns): fire-and-track. Agent returns immediately with a
-  job id; a background poller posts progress/*done* to the originating channel.
-  Jobs table in `state/jobs.json` (under the service dir, gitignored).
-- **Permissions**: `can_use_tool` hook. Read tools auto-allow. Mutating tools
-  (add/download/delete/shell/burn) auto-allow too (owner-only bot, server is
-  disposable) but every call is appended to `logs/actions.jsonl`. `rm` is never
-  used — deletes go through Radarr/Sonarr (which trash) or `trash-cli`.
+- **Long jobs** (downloads, imports, burns): fire-and-track. The tool returns at once with
+  a job id; the poller (`intake.tick`) works the job and posts the outcome to the channel
+  it came from. Jobs table in `state/jobs.json` (gitignored).
+- **Permissions**: none per tool (owner-only bot, server is disposable); every mutating call
+  is appended to `state/logs/actions.jsonl`. The system prompt carries the grab gate.
+  `rm` is never used: deletes go through Radarr/Sonarr (permanent, they have no recycle
+  bin) or the trash.
+- **State files**: all through `homelab_core.state.JsonFile`.
+
+## Adding titles (2026-12-29)
+`intake.py` is the only code that finishes a new file, however it arrived: styled subtitles
+for each video, ONE Jellyfin scan for all of them, and a check that Jellyfin lists them
+(second scan if not, and it says so if that fails too). Four ways in:
+
+| Way in | Who files it | How intake knows it's ready |
+|---|---|---|
+| `grab` (Radarr/Sonarr release) | the arr | infohash gone from the arr's queue, and its history lists the imported files |
+| `add_magnet`, `grab_indexer_result` | `organize.import_download` | the torrent (by job tag / infohash) is at 100% |
+| `import_file` (already on disk) | the tool, same function | at once: opens an "import" job |
+| imports nobody asked us for (Jellyseerr, the arrs' UI) | the arr | `heal`, every 5 min: files under 6 h old without our styled track |
+
+- **Downloads are matched by infohash, never by title.** `grab` only knows the release's
+  guid; the arr's history maps it to the infohash. The old way looked for the title in the
+  torrent's name, which fails on dots and colons, and took "not found" as "finished": Miami
+  Mega Jail was announced as imported 42 s after the grab, 30 min early (2026-12-24), and
+  its subtitle choice was dropped. 5 of 23 grabs had this.
+- A job stores its library files as soon as they exist, so a restart resumes at the
+  subtitle step instead of importing twice.
+- `heal` skips files that belong to a job, so asking for Spanish or burned-in subs isn't
+  overruled with English ones.
+- A grab the arr drops without importing is reported after 30 min; one that never starts,
+  after 2 h. One that is stuck in its queue is `StuckImports`' to report.
+- media-transcoder may turn the .mkv into an .mp4 at any time: `current_path` follows it.
+- Tests: `tests/test_intake.py`. Checked live with a two-episode pack.
 
 ## Imports, trash and disk housekeeping (2026-12-12)
 
 In the Mood for Love downloaded but Radarr held it for hours at `importPending: Not
 enough free space` (4.2 GB free, 4.6 GB file) and nothing reported it: `_poll_once`
-just kept the job open while the title sat in the arr queue. The import itself would
+(then the job poller) just kept the job open while the title sat in the arr queue. The import itself would
 have cost ~0 bytes (downloads + library are one filesystem, the arrs hardlink), but
 the arrs' free-space check counts the full size. `housekeeping.py`:
 
@@ -82,7 +109,8 @@ the arrs' free-space check counts the full size. `housekeeping.py`:
   clearing. State: `state/stuck_imports.json`; a failed DM is retried next check.
 - `media-concierge-trash.timer` runs `python -m media_concierge.housekeeping` **every
   6 h** (00/06/12/18 + up to 5 min jitter; was weekly Sun 04:00, owner's call): re-apply
-  the arr settings, `trash-empty -f` (deletes stay recoverable for at most ~6 h),
+  the arr settings, bring every video to the current subtitle layout, delete watched movies
+  past their grace period, empty the trash (trashed files are recoverable for at most ~6 h),
   POST `RefreshMonitoredDownloads` to both arrs, and below `MEDIA_CONCIERGE_MIN_FREE_GB`
   DM the owner with free space and the biggest `/media/downloads` leftovers no torrent
   owns (untouched for a day). Leftovers are only listed, never deleted: some are
@@ -132,37 +160,16 @@ By hand: `uv run --no-sync python -m media_concierge.removal [--dry-run] [TITLE 
 
 | Service      | Auth                                   | Source |
 |--------------|----------------------------------------|--------|
-| Anthropic    | `ANTHROPIC_API_KEY`                    | reused from openclaw `.env` |
-| Discord      | `DISCORD_BOT_TOKEN` (app 1529…)        | reused from openclaw `.env` |
+| Anthropic    | `ANTHROPIC_API_KEY`                    | `secrets/shared.env` |
+| Discord      | `DISCORD_BOT_TOKEN`                    | `secrets/shared.env` |
 | Radarr/Sonarr/Prowlarr | `X-Api-Key`                  | extracted from each `config.xml` → `.arr-keys.env` |
 | qBittorrent  | `admin` + generated password           | media-concierge sets it, updates arr clients |
 | Jellyfin     | `X-Emby-Token` API key                 | **owner provides** (Dashboard → API Keys) |
 | TMDB/TVDB    | none — via Radarr/Sonarr `/…/lookup`   | proxied |
 | Subtitles    | subliminal; OpenSubtitles key optional | `.env` `OPENSUBTITLES_*` if provided |
 
-Shared creds live in the host-level `~/homelab/secrets/shared.env` (git-ignored);
-media-concierge's own service keys in its git-ignored `.env`:
-```
-ANTHROPIC_API_KEY=…
-DISCORD_BOT_TOKEN=…
-OWNER_DISCORD_ID=…            # numeric user id — bot ignores everyone else
-JELLYFIN_URL=http://localhost:8096
-JELLYFIN_API_KEY=…
-RADARR_URL=http://localhost:7878
-SONARR_URL=http://localhost:8989
-PROWLARR_URL=http://localhost:9696
-QBIT_URL=http://localhost:8080
-QBIT_USER=admin
-QBIT_PASS=…
-OPENSUBTITLES_API_KEY=        # optional
-MEDIA_CONCIERGE_FFMPEG=/usr/lib/jellyfin-ffmpeg/ffmpeg
-MEDIA_CONCIERGE_FFPROBE=/usr/lib/jellyfin-ffmpeg/ffprobe
-MEDIA_CONCIERGE_MOVIES_DIR=/media/JellyFin-Movies
-MEDIA_CONCIERGE_SHOWS_DIR=/media/JellyFin-Shows
-MEDIA_CONCIERGE_DOWNLOADS_DIR=/media/downloads
-MEDIA_CONCIERGE_MIN_FREE_GB=8                 # reclaim target floor
-MEDIA_CONCIERGE_MODEL=claude-sonnet-5
-```
+Shared creds live in the host-level `~/homelab/secrets/shared.env`, this service's keys and
+settings in its own `.env`: `.env.example` lists them. Both are gitignored.
 
 ## Defaults (the "minimal input" contract)
 
@@ -189,9 +196,9 @@ without the owner confirming the specific release first. The flow is always:
    **indexer**, release group.
 3. Bot posts the top candidate (+ 2–3 alternatives) and **waits**. It states exactly
    what will be grabbed: "`<release name>` · 1080p x265 · ENG audio · 12.3 GB · 340
-   seeders · from 1337x — grab this?"
+   seeders · from EZTV — grab this?"
 4. Only on an explicit yes / "grab #2" / etc. does the agent call `grab(release_guid)`.
-5. `grab` registers a job; the poller reports import → subtitle step → scan → done.
+5. `grab` registers a job; the poller reports once it is imported, subtitled and in Jellyfin.
 
 The system prompt makes this non-negotiable and forbids `grab` before a confirm in
 the same conversation. `get` is a convenience that runs steps 1–3 only.
@@ -206,20 +213,23 @@ The indexer search (step 2 above) only surfaces releases Radarr/Sonarr can parse
 match to an exact title+year(+season/episode) under the requested quality profile.
 Well-seeded releases with nonstandard names, year mismatches, season-pack labels, or
 off-profile quality are dropped by the arr before the owner sees them — even though
-Prowlarr's indexers (incl. 1337x) return them. When the owner finds such a release
+Prowlarr's indexers return them. When the owner finds such a release
 himself, `add_magnet` bypasses the arrs entirely:
 
 1. The magnet (or `.torrent` URL) is added to qBittorrent under category `manual`
    (save path `MEDIA_CONCIERGE_DOWNLOADS_DIR`), tagged `mb-<rand>` so the poller can track it by
    tag (robust against name/metadata resolution lag); infohash is a fallback match.
 2. A `magnet` job is registered (`media_kind`, `title_hint`, subs prefs in detail).
-3. The poller reports progress, then on completion runs
-   `organize.import_download()` — which, unlike `import_file`, files **every**
-   episode of a season pack as `Title - SxxExx.ext` (movies: one file as
-   `Title (Year)`, see "Movies in several files"), identifying via guessit + arr metadata lookup from the torrent
-   name. It then adds styled subs per imported file, removes the now-emptied
-   torrent from qBittorrent (files were moved, not copied — avoids the dangling-seed
-   `file_open` errors), and triggers a Jellyfin scan.
+3. On completion `intake` files it with `organize.import_download()`: every episode of a
+   season pack as `Title - SxxExx.ext`, a movie as `Title (Year)` (see "Movies in several
+   files"), identified via guessit + arr lookup from the torrent name. Then the torrent is
+   dropped from qBittorrent (files were moved, not copied — avoids the dangling-seed
+   `file_open` errors) and it finishes like any other (see "Adding titles").
+
+`import_file` uses the same function for something already on disk. Subtitles beside a video
+come along when they are named after it, or when a movie has the folder to itself. If no
+file can be placed, nothing moves and it's an error; `title_hint` "Show S01E02" names the
+episode of a single file.
 
 **Which film:** a movie is never filed under "the first lookup hit" (that is how Anno's
 Ritual (2000) became The Ritual (2025), subs included). The title has to match and be the
@@ -244,8 +254,7 @@ so they appear in Jellyfin but not in the arr library views.
 
 ## qBittorrent status monitor
 
-`qbmonitor.tick()` runs inside the bot poller every cycle (before the per-job
-loop, so it runs even with no bot jobs open) and watches EVERY torrent in
+`qbmonitor.tick()` runs inside the bot poller every cycle (after `intake.tick`) and watches EVERY torrent in
 qBittorrent, however it was added — bot grab/magnet, Radarr/Sonarr, or the qBit
 UI. It DMs the owner on four edges, keyed by infohash in `state/qbmon.json`
 (so each fires once and survives restarts; the first run after a fresh state file
@@ -259,69 +268,28 @@ records existing torrents silently — no `added` burst):
   5 min at ~0%.
 - **stalled** — no progress for `MEDIA_CONCIERGE_QBMON_STALL_MIN` min (default 10); warns once
   per stall episode, re-arms when it resumes.
-- **completed** — reaches 100%; suppressed when an open bot job already tracks it
-  (that job posts the richer `imported into library` message instead).
+- **completed** — reaches 100%; suppressed when a bot job tracks it, by infohash
+  (that job posts the result of the import instead).
 
-This replaces the old per-job incremental progress pings (removed) with one
-qBit-wide view. Per-job handlers still post import + subtitle results.
-
-## Tool catalog (v1)
-
-Read:
-- `library_report(kind=all|movies|shows, detail=summary|full)` — titles, years,
-  sizes, resolutions, missing-subs flags. Via jellyfin API + filesystem.
-- `queue_status()` — active downloads from qBittorrent + arr queue with % / ETA.
-- `disk_report()` — df + top-N largest titles + reclaim candidates.
-- `find(query, kind=auto|movie|show)` — Radarr/Sonarr lookup → tmdb/tvdb id, year,
-  overview, whether already in library.
-- `search_releases(title|tmdb_id, kind, want_resolution=1080p, want_audio=en,
-   season=None, episode=None, limit=8)` — Prowlarr search; returns ranked candidates
-   with the parsed fields listed in "Download confirmation gate". **Read-only.**
-
-Mutate (all logged to `logs/actions.jsonl`):
-- `grab(release_guid or indexer_id+guid, kind, target_title)` — send that exact
-  release to qBittorrent (via Prowlarr `/api/v1/search` grab or arr release push).
-  **Only after the owner confirms.** Registers a job.
-- `add_magnet(magnet, title_hint=None, kind=auto, subs_lang=en, subs_mode=soft)` —
-  add a magnet/`.torrent` URL the owner found himself and full-import it into the
-  library (handles season packs). Gate-exempt. Registers a `magnet` job. See
-  "Manual magnet import".
-- `get(title, kind=auto, ...)` — convenience: runs `find` + `search_releases` and
-  returns the candidates for confirmation. Does **not** grab.
-- `import_file(path, kind=auto, title_hint=None)` — file already on disk: guessit
-  parse → arr lookup → (confirm) → move/rename into `Title (Year)/…` → strip junk
-  (`.DS_Store`, `._*`, `*sample*`) → jellyfin scan.
-- `attach_subs(item, lang=en, mode=soft|burn)` — fetch if absent (subliminal), then
-  sidecar (instant) or burn (ffmpeg bg job).
-- `reclaim_space(target_gb=MEDIA_CONCIERGE_MIN_FREE_GB, dry_run=True)` — rank watched → oldest-added;
-  delete through `removal.py`.
-- `jellyfin_scan(path=None)` — targeted or full library refresh.
-- `remove(title, kind, delete_files=True)` — delete through `removal.py`.
-- `job_status(job_id=None)` — list tracked long jobs (downloads, burns).
-- `run_shell(cmd, why)` — arbitrary shell on the host as the deploy user (passwordless
-  sudo available). Logged with the stated reason. Covers anything the typed tools
-  don't. `rm` discouraged — prefer `trash`.
-
-## Milestones
-
-1. **Infra prep** (no code): qbit known password; add 1337x/YTS/EZTV to Prowlarr;
-   turn on Radarr/Sonarr rename + folders; add `sonarr`/`manual` qbit categories;
-   `trash-cli` + confirm jellyfin-ffmpeg path.
-2. **Clients** (`clients/`): radarr, sonarr, prowlarr, qbit, jellyfin — typed thin
-   wrappers, each with a `__main__` smoke test.
-3. **Tools** (`tools/`) wrapping clients; `library_report`, `disk_report`,
-   `queue_status`, `find` first (read-only, safe to iterate).
-4. **Agent** (`agent.py`): system prompt, tool registry, permission hook, logging.
-5. **Discord** (`bot.py`): owner-gate, per-channel session, long-job poller.
-6. **`get` / `import_file` / `subtitles` / `reclaim`** — the mutating core, each
-   validated on one real title.
-7. **systemd** `media_concierge.service`, enable, live test end-to-end from Discord.
+## Tools
+The tools are the `@beta_tool` functions in `tools.py`; their docstrings are what the model
+reads, so they are the reference. In short:
+- **Look:** `library_report`, `queue_status`, `disk_report`, `find`, `search_releases`,
+  `search_indexers`, `get` (find + search, never grabs), `job_status`, `cost_status`.
+- **Add:** `grab` and `grab_indexer_result` (only after the owner confirms the release),
+  `add_magnet`, `import_file` (shows what it identified first), `attach_subs`,
+  `jellyfin_scan`.
+- **Remove:** `remove`, `reclaim_space` (plan first), `empty_trash`.
+- **Other:** `set_credit`, `run_shell` (arbitrary, as the deploy user, logged with its
+  reason; covers the long tail).
 
 ## Testing
 
-Each `clients/*.py` and `tools/*.py` runs standalone (`uv run python -m media_concierge.clients.radarr`)
-and prints a real call result. `scripts/smoke.sh` runs them all. No mutation in smoke
-tests except against a throwaway title the script also cleans up.
+- Unit tests: `uv run --no-sync python -m unittest discover -s services/media-concierge/tests`
+  (needs the API key variables set, to anything; test_join needs jellyfin-ffmpeg).
+- `scripts/smoke.sh`: read-only calls against the real services. Each client also runs alone
+  (`python -m media_concierge.clients.arr`).
+- `media-concierge-dm "<message>"`: one real agent turn on the live bot without Discord.
 
 ## Open questions / risks
 
@@ -329,49 +297,24 @@ tests except against a throwaway title the script also cleans up.
   transcode concurrently. Burn jobs run `nice -19` and one-at-a-time.
 - Subtitle provider reliability without OpenSubtitles key — subliminal falls back to
   Podnapisi/TVsubtitles/Gestdown; quality varies. Ask owner for a free OS key.
-- 1337x via Prowlarr can rate-limit / go down; keep 2–3 indexers so search degrades
-  gracefully.
+- Indexers go down (1337x was removed 2026-12-12); keep 2–3 so search degrades gracefully.
 
-## Run & usage (merged from the former README)
-
-Discord agent that runs the Jellyfin media stack on the server. See `SPEC.md`.
-
-```
-Discord ──▶ bot.py ──▶ agent.py (anthropic Tool Runner, model=$MEDIA_CONCIERGE_MODEL)
-                          └─ tools.py ─▶ Radarr / Sonarr / Prowlarr / qBittorrent / Jellyfin
-```
-
-### Layout
-- `src/media_concierge/clients/` — thin REST wrappers, each runnable: `uv run python -m media_concierge.clients.arr`
-- `src/media_concierge/tools.py` — the `@beta_tool` functions the model calls
-- `src/media_concierge/agent.py` — system prompt + `run_turn()`
-- `src/media_concierge/bot.py` — Discord front-end + background job poller
-- `scripts/setup_infra.py` — one-time: indexers, arr renaming, qbit categories
-- `scripts/setup_flare_indexers.py` — adds FlareSolverr proxy + 1337x/EZTV
-- `scripts/smoke.sh` — read-only end-to-end check
-
-### Run
-```
-cd ~/homelab                                 # uv workspace root (one lockfile)
-uv sync --all-packages
-# shared creds (ANTHROPIC_API_KEY, DISCORD_BOT_TOKEN, OWNER_DISCORD_ID) go in
-# ~/homelab/secrets/shared.env; media-concierge's own keys here:
-cp services/media-concierge/.env.example services/media-concierge/.env   # fill JELLYFIN_API_KEY, QBIT_PASS, …
-uv run python scripts/setup_infra.py
-bash scripts/smoke.sh
-sudo cp systemd/media_concierge.service /etc/systemd/system/
-sudo systemctl enable --now media-concierge
-journalctl -u media-concierge -f
-```
+## Run & usage
+Deployed with `deploy/install.sh media-concierge` (first time) or `deploy/ship.sh`; logs:
+`journalctl -u media-concierge -f`, housekeeping: `-u media-concierge-trash`. On a new host,
+fill `.env` from `.env.example`, then once:
+- `scripts/setup_infra.py` — indexers, arr renaming, qbit categories, `.arr-keys.env`
+- `scripts/setup_flare_indexers.py` — FlareSolverr proxy + EZTV
 
 ### Usage (Discord)
 DM the bot, or @mention it in a channel. Only `OWNER_DISCORD_ID` is obeyed.
 - "what's in the library" / "what's downloading" / "how much space is left"
 - "get me Dune Part Two in 1080p" → it shows release candidates and waits for you
   to pick one before it downloads
-- "grab #2" / "yes" → downloads, imports, adds subs, rescans, reports back
+- "grab #2" / "yes" → downloads, imports, adds subs, reports when it's in Jellyfin
 - "burn spanish subs into <file>" → slow background re-encode
 - "clean up /media/downloads/<thing>" → identifies + files into the library
+- "remove <title>" → deletes it everywhere and confirms once Jellyfin has dropped it
 - "free up 20 GB" → shows a plan (watched → oldest); "do it" to execute
 
 ### Services touched
@@ -408,7 +351,6 @@ a Prowlarr link to a magnet or .torrent (falling back to the info-hash) and runs
 the same download -> import -> subs path as `add_magnet`. `search_indexers` runs
 the free-text search alone. Tests: `tests/test_indexer_search.py`.
 
-The owner DM has one reader since news-notifier was removed (2026-10-28): this bot.
 
 ## Subtitle layout (2026-12-19)
 

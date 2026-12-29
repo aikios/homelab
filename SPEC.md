@@ -14,7 +14,7 @@ third-party app stacks captured as config.
 - **Scope:** everything — owner Python services + third-party stacks as config.
 - **Deploy model (hybrid):** owner Python services run on **systemd + uv** (no
   Docker — they need host integration: the shared `.env`, root-owned Home
-  Assistant config reads, the 2s Discord DM loop, local timers). Third-party
+  Assistant config reads, media files, local timers). Third-party
   apps (Jellyfin, *arr, Home Assistant, Matter, flaresolverr, jellyfin-mcp,
   openclaw) stay on their **official images**, versioned here as
   `docker-compose.yml` + `.env.example`.
@@ -22,15 +22,15 @@ third-party app stacks captured as config.
   secrets stripped, gitleaks + push-protection, only `*.example` committed, real
   host inventory gitignored. (A public infra repo exposes the software inventory
   and network topology; we keep real IPs/IDs/tokens out of the tracked tree.)
-- **Dev model:** develop locally, push to GitHub, deploy to hosts over SSH
-  (the host already has passwordless SSH + sudo).
+- **Dev model:** commit on vega, deploy to the hosts over SSH with `deploy/ship.sh`; GitHub
+  is a separate `git push` (see "Working on two hosts").
 
 ## Layout
 ```
 homelab/
 ├── pyproject.toml          # uv workspace root (one lockfile for all services)
 ├── libs/core/              # homelab-core: shared code
-│   └── src/homelab_core/   #   config (env/secrets), notify (Discord), ha (location)
+│   └── src/homelab_core/   #   config, notify + ui (Discord), ha (location), state (JSON files), subtitles
 ├── services/               # owner-built Python daemons
 │   ├── rain-notifier/      #   workspace members: src/, systemd/*, SPEC.md (was rain-alert)
 │   ├── media-concierge/    #   (was mediabot)
@@ -41,22 +41,28 @@ homelab/
 │   └── <app>/docker-compose.yml + .env.example
 ├── deploy/
 │   ├── install.sh          # per-host: migrate → uv sync → setup.sh → install+enable units
+│   ├── ship.sh + apply.sh  # send commits to every host, restart what changed
+│   ├── host-up.sh          # bring up everything the inventory assigns to a host
+│   ├── harden.sh, smb-share.sh   # firewall/SSH hardening; tailnet-only home share
 │   ├── migrate.py + renames.yml  # retire renamed services' old units, carry over .env/state
 │   └── hosts/hosts.example.yml   # which services/stacks run on which host
 └── .pre-commit-config.yaml # gitleaks
 ```
 
-## Current server state (inventoried 2026-10-11, Ubuntu 22.04)
-Owner Python services (git + uv + systemd):
-- **media-concierge** — Discord bot (anthropic Tool Runner), `media-concierge.service` (resident).
+## Current state (checked 2026-12-29)
+| Host | Owner services (systemd + uv) |
+|---|---|
+| blacklodge (Ubuntu 22.04, Python 3.10) | media-concierge (resident bot + 6-hourly housekeeping timer), rain-notifier (08:00), stream-resolver, tv-launcher, media-transcoder submit + notify |
+| vega (Ubuntu 24.04, Python 3.12) | media-transcoder worker, stream-resolver (peer) |
+
+Containers on blacklodge (docker compose, from `~/services/<stack>`): arr-stack (radarr,
+sonarr, prowlarr, qbittorrent, gluetun, jellyseerr), jellyfin-mcp, flaresolverr,
+matter-server, homeassistant. openclaw's config is kept here but it isn't running.
+Jellyfin itself is a systemd service, not a container.
+
 - ~~news-notifier~~ (was topic-watcher) — removed 2026-10-28 at the owner's request:
-  not useful, and its 2s DM listener raced media-concierge for the same messages
-  ("remove madoka" was handled by both). media-concierge is now the only reader.
-- **rain-notifier** (was rain-alert) — `rain-notifier.timer` (08:00) + oneshot `rain-notifier.service`.
-
-Third-party (docker-compose): arr-stack (radarr/sonarr/prowlarr/qbittorrent/
-jellyseerr), jellyfin-mcp, flaresolverr, matter-server, homeassistant, openclaw.
-
+  not useful, and its 2s DM listener raced media-concierge for the same messages.
+  media-concierge is now the only reader of the owner's DMs.
 - ~~torrent-vpn~~: removed 2026-12-12. Mullvad used to run on the whole media host,
   with a watcher adding a qBittorrent kill switch, a Tailscale bypass and an mDNS route.
   Now only qBittorrent uses the VPN: it shares the network namespace of a gluetun
@@ -68,26 +74,26 @@ jellyseerr), jellyfin-mcp, flaresolverr, matter-server, homeassistant, openclaw.
   The A8-5545M transcodes 1080p at 0.85x real time, so remote clients must direct play.
   Audio transcoding and remuxing stay on.
 
-Shared patterns to fold into `libs/core`:
-- Discord delivery: one bot token (historically mediabot's `.env`) reused by all;
-  curl `-K -` (token via stdin, never argv) + explicit `User-Agent` (Discord's
-  Cloudflare returns 403 `error code: 1010` to bare clients).
+Shared patterns, all in `libs/core`:
+- Discord delivery: one bot token for all services, sent over a kept-alive HTTPS
+  connection with an explicit `User-Agent` (Discord's Cloudflare returns 403
+  `error code: 1010` to bare clients).
 - Home Assistant home coordinates (root-owned `core.config`, needs sudo) as the
   single source of truth for location.
 - env/secret loading from a shared, uncommitted `.env`.
+- JSON state files: `state.JsonFile` (atomic writes, unreadable = default).
 
-Host notes: timezone America/Chicago (systemd OnCalendar = local Central).
-Python 3.10.12. `uv` at `~/.local/bin/uv`, NOT on PATH over non-interactive ssh.
-Passwordless `sudo -n`.
+Host notes: timezone America/Chicago (systemd OnCalendar = local Central). `uv` at
+`~/.local/bin/uv`, NOT on PATH over non-interactive ssh. Passwordless `sudo -n`.
 
 ## Security (public repo)
 - Never commit: `.env`/secrets, runtime state, real host inventory (IPs/hostnames),
   owner Discord IDs, tokens. Only `*.example` files.
 - gitleaks pre-commit hook; enable GitHub secret-scanning + push-protection.
-- Discord token always via curl `-K -` (stdin), never argv/env visible in `ps`.
+- Tokens never on argv or in an env var visible in `ps` (curl: `-K -`, from stdin).
 - Render user-provided / external text safely; validate inputs.
 
-## Migration plan (validate small, then scale)
+## Migration plan (done 2026-10; kept as history, old names included)
 1. [x] Scaffold workspace + `libs/core` interfaces + `deploy/install.sh`.
 2. [x] **Pilot: rain-alert.** Ported in; coords from `core.ha`, delivery via
        `core.notify`; runs from the repo on the server, verified live
@@ -112,10 +118,9 @@ Passwordless `sudo -n`.
 
 ## Decisions (later additions)
 - **Discord UI layer (`core.ui`).** `Messenger` is the small *outbound* contract
-  all services share (`send_dm` / `send`); `core.ui.Discord` is the REST-over-curl
+  all services share (`send_dm` / `send`); `core.ui.Discord` is the REST
   backend (stdlib-only, lazy-cached DM channel) that the notifiers program against.
-  Inbound stays transport-specific (REST polls via `Discord.fetch`; a Gateway bot
-  gets events), so it's out of the contract. media-concierge's discord.py Gateway bot is
+  Inbound is media-concierge's alone (Gateway events), so it's out of the contract. media-concierge's discord.py Gateway bot is
   the *other* backend of the same conceptual layer — intentionally not rewritten
   (its event loop isn't expressible as `Messenger`); it can present `Messenger` via
   a small adapter in its own package if ever wanted.
@@ -147,7 +152,7 @@ Conventions the TV stack breaks from the rest (on purpose):
   `tv-launcher/tv_token.json` (TV pairing token); `*.example` templates are committed.
 
 Per-service SPEC.md has the details; `tv-launcher/SPEC.md` carries the client-deploy
-runbook (edit page → push → pull → cache-bust → `tv_launch.js launch`).
+runbook (edit page → commit → ship → cache-bust → `tv_launch.js launch`).
 
 ## Media storage on two hosts (2026-12-24, with the user)
 One Jellyfin (blacklodge), two disks. vega exports `/srv/media` over NFSv4 to
@@ -267,6 +272,14 @@ two-host move for no user-visible gain).
    `jf_url.txt` out first: it was the only backup on 2026-10-26) and vega's
    `~/vizio_recon/scratchpad`.
 
+## One path per job (2026-12-29, with the user)
+media-concierge had grown several versions of the same jobs, each with its own gaps: three
+ways to delete a title, four to add one, three ways to compare titles. Each job now has one
+module that every caller uses (table in CLAUDE.md, reasons in media-concierge's SPEC):
+callers choose *what*, the module decides *how* and checks that it worked.
+Left apart on purpose: media-transcoder's few Jellyfin calls (stdlib, two hosts); sharing
+media-concierge's client would tie the two services together.
+
 ## Jellyfin web look (2026-12-16, with the user)
 - The web client and phone apps match the TV client: `stacks/jellyfin-web/` (theme.css,
   built and set as Branding Custom CSS by apply.py; why the selectors are boosted is in
@@ -278,16 +291,17 @@ two-host move for no user-visible gain).
 ## Open / to decide later
 - **Rotate the Jellyfin API key** — it sat hardcoded in the pre-import reencode
   scripts (plaintext on two hosts); treat as exposed now that history is clean.
-- **stream-resolver** carries pre-existing ruff (47 in server.py, 14 scripts/, 5
-  tests/) / ty (7) debt (defensive-scraper blind excepts, %-format, a stdlib
+- **stream-resolver** carries pre-existing ruff (65) / ty (7) debt (defensive-scraper blind excepts, %-format, a stdlib
   handler override) — unchanged by the restructure; its own cleanup pass.
-- **On-TV re-test** of the `sports.html` `location.hostname` change when the TV is
-  next on (verified server-side; it auto-refreshes via its cache-buster).
 - vega has the full workspace venv (`uv sync --all-packages`) though it only runs
   stream-resolver + the media-transcoder worker — harmless, revisit if it bloats.
-- Clean up media-concierge's pre-existing ruff (71) / ty (~20) findings — noqa-code drift
+- Clean up media-concierge's pre-existing ruff (36) / ty (18) findings — noqa-code drift
   vs current ruff + intentional patterns (SLF001, defensive BLE001/S110). Separate
   from the migration; touches live code.
+- Secret scanning sub-toggles (non-provider patterns, validity checks): GitHub Settings →
+  Code security, if wanted.
+- LICENSE and repo topics for the public repo.
+- Optional `Messenger` adapter for media-concierge's discord.py bot.
 - Secret delivery beyond `.env` per host (sops/age?) if hosts multiply.
 - Whether to add Dockerfiles for the self-contained Python services (rain-notifier,
   media-transcoder) for image-based portability — not needed now.

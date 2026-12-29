@@ -7,17 +7,17 @@ bring a service up on any Linux host with systemd + [uv](https://docs.astral.sh/
 See [SPEC.md](SPEC.md) for the architecture and decisions.
 
 ## Layout
-- `libs/core/` — `homelab-core`: shared config / Discord-notify / Home-Assistant
-  helpers, so services share code instead of copy-pasting it.
+- `libs/core/` — `homelab-core`: shared config / Discord / Home Assistant / state-file /
+  subtitle helpers, so services share code instead of copy-pasting it.
 - `services/` — owner-built Python daemons (uv workspace members). Each ships its
   own `systemd/` units and a `SPEC.md`.
 - `stacks/` — third-party apps (Jellyfin, *arr, Home Assistant, …) as
   `docker-compose.yml` + `.env.example`.
-- `deploy/` — `install.sh` and the per-host inventory.
+- `deploy/` — `install.sh`, `ship.sh` and the per-host inventory.
 
 ## Develop
 ```sh
-uv sync                 # build the workspace env from the single lockfile
+uv sync --all-packages  # build the workspace env from the single lockfile
 uv run python -c "import homelab_core; print(homelab_core.__version__)"
 ```
 
@@ -25,6 +25,13 @@ uv run python -c "import homelab_core; print(homelab_core.__version__)"
 ```sh
 # on the host (repo checked out, uv installed, passwordless sudo):
 deploy/install.sh rain-notifier
+```
+
+## Update hosts that already run it
+```sh
+# on the dev machine: send commits to every host in the inventory over ssh and restart
+# only what changed. -n shows the plan. Publishing to GitHub is a separate git push.
+deploy/ship.sh
 ```
 
 ## Bring up a whole host from the inventory

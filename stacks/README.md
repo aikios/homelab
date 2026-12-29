@@ -7,8 +7,12 @@ state are gitignored (see `.gitignore` here — only compose, `*.env.example`, a
 docs are tracked), so a fresh host can recreate the stack without exposing secrets
 or bulky state.
 
+On the current server the live copies are in `~/services/<app>`, not in this checkout:
+apply a change here to that copy by hand. openclaw is kept as config only; it isn't
+running (2026-12-29).
+
 ## Stacks
-- **arr-stack** — radarr, sonarr, prowlarr, qbittorrent, jellyseerr
+- **arr-stack** — radarr, sonarr, prowlarr, qbittorrent, gluetun, jellyseerr
   (linuxserver.io + jellyseerr images). Each app keeps its config in a sibling
   bind mount; `/media` is mounted for library + downloads. Radarr and Sonarr mount it
   `rslave` so the on-demand NFS mount at `/media/vega` shows up inside them. `.env.example` records

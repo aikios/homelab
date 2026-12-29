@@ -1,12 +1,13 @@
 # homelab — working rules
 
-This repo is **homelab as code**. Read SPEC.md for architecture, decisions,
-and the migration plan. **Develop and commit on vega; blacklodge is deploy-only**
+This repo is **homelab as code**: public at `github.com/aikios/homelab`. SPEC.md has the
+architecture and decisions; each service has its own SPEC.md (read it before changing one,
+update it in the same commit). **Develop and commit on vega; blacklodge is deploy-only**
 (don't edit or commit in its checkout). `deploy/ship.sh` sends committed work to every
 host over ssh and restarts what changed (`-n` = plan only, `-y` = don't ask); `git push`
 to GitHub is separate, so ask before it. Services run from each host's checkout, so on vega
-an edit is live at the next restart. Migrate one service at a time and
-verify it live before starting the next.
+an edit is live at the next restart. Change one service at a time and verify it live
+before starting the next.
 
 ## Hard rules
 - Service names follow `<subject>-<doer>` (SPEC.md "Restructure"): one name for the
@@ -14,69 +15,68 @@ verify it live before starting the next.
   through `deploy/renames.yml`; never `git mv` a whole live service dir (it drags the
   gitignored .env/state along) — move tracked files and let migrate.py do the rest.
 - NEVER add a Claude co-author trailer to commits (no `Co-Authored-By: Claude ...`).
-- Secrets never on argv / in env visible to `ps` — pass tokens to curl via `-K -`
-  (stdin config). See libs/core/src/homelab_core/notify.py.
-- This will become a PUBLIC repo. Never commit secrets, tokens, real hostnames/IPs,
-  or owner Discord IDs — only `*.example` files. Real values go in gitignored
-  `.env` / `deploy/hosts/*.local.yml`. gitleaks pre-commit is set up
-  (`uvx pre-commit install` to enable the hook in a fresh clone).
+- Secrets never on argv or in an env var visible to `ps`. Discord goes through
+  `homelab_core.notify` (token only in a request header); a shell `curl` takes its token
+  from stdin (`-K -`).
+- The repo is PUBLIC. Never commit secrets, tokens, real hostnames/IPs, or owner Discord
+  IDs — only `*.example` files. Real values go in gitignored `.env` /
+  `deploy/hosts/*.local.yml`. gitleaks runs as a pre-commit hook
+  (`uvx pre-commit install` enables it in a fresh clone).
 - The stream-resolver **source site is a secret**: never name it (domain, brand, or
   title strings) in code, docs, tests, or commit messages. It lives only in the
   gitignored `services/stream-resolver/.env` as `STREAM_RESOLVER_SOURCE_URL`.
 
+## One place per job — extend these, don't write a second copy
+| Job | Where |
+|---|---|
+| Titles leaving the library (bot, housekeeping, reclaim) | `media_concierge/removal.py` |
+| Titles entering it (grab, magnet, file on disk, self-heal): subs, scan, check | `media_concierge/intake.py` |
+| "Is this the same title?" | `media_concierge/titles.py`; tell downloads apart by infohash |
+| Scan Jellyfin and wait for the result | `media_concierge/clients/jellyfin.py` `scan_until` |
+| Trash (put, empty) | `media_concierge/trash.py` |
+| JSON state files | `homelab_core.state.JsonFile` |
+| Discord DMs from a service | `homelab_core.notify` / `homelab_core.ui` |
+| Which subtitle track is the main one | `homelab_core.subtitles` |
+
+Lesson behind most of them: "I asked for it" isn't "it happened". The arrs delete and
+import in the background and a Jellyfin scan can miss a change, so wait and check before
+reporting success.
+
 ## Tooling
-- uv for everything: `uv sync`, `uv run`, `uv add`. (Interactively on this host uv
-  is on PATH; over non-interactive ssh use `~/.local/bin/uv`.)
-- Before committing: `uvx ruff check` and `uvx ty check`.
+- uv for everything: `uv sync --all-packages`, `uv run --no-sync`, `uv add`. Over
+  non-interactive ssh to blacklodge use `~/.local/bin/uv`. blacklodge runs Python 3.10.
+- Before committing: `uvx ruff check` and `uvx ty check`. Old findings exist in
+  media-concierge and stream-resolver (SPEC.md "Open"); add no new ones.
+- Tests: `uv run --no-sync python -m unittest discover -s services/<svc>/tests` (and
+  `libs/core/tests`). media-concierge's need its API keys set to anything on vega, and
+  jellyfin-ffmpeg (blacklodge only) for test_join. To run them there before shipping: copy
+  `src`, `tests`, `fonts` and the two env files to a temp dir and set `PYTHONPATH`; the
+  copy gets its own `state/`.
+- A change under `libs/`, `uv.lock` or the root `pyproject.toml` restarts every service on
+  every host. tv-launcher then reopens our app if the TV is on outside it.
 
-## Host notes
-- Central time (systemd OnCalendar is local). Passwordless `sudo -n`.
-- Shared secrets (Discord bot token + owner id, Anthropic key) live in the
-  host-level `secrets/shared.env` (gitignored); services point HOMELAB_SHARED_ENV
-  there and read it via core.config.shared_env. Per-service keys stay in that
-  service's own `.env`. HA home coordinates come from a sudo-read of
-  ~/services/homeassistant/config/.storage/core.config.
+## Hosts
+- **blacklodge** — the server: Ubuntu 22.04, weak 4-core AMD APU, 7 GB RAM, one 109 GB
+  disk. Jellyfin (systemd), all containers, media-concierge, rain-notifier, tv-launcher,
+  stream-resolver, media-transcoder submit + notify. Passwordless `sudo -n`.
+- **vega** — dev machine and GPU: media-transcoder worker, stream-resolver peer, and
+  `/srv/media`, which blacklodge mounts at `/media/vega`. Everything must keep working
+  with vega off.
+- Central time (systemd OnCalendar is local). `deploy/hosts/hosts.local.yml` says what
+  runs where.
+- Containers run from `~/services/<stack>` on blacklodge, NOT from this repo: `stacks/` is
+  the captured config. Don't run host-up's stack part there (it clashes by
+  `container_name`); after changing a stack here, apply it to the live copy by hand.
 
-## Status / handoff
-**All 6 migration-plan steps are done and the repo is live, public, and hardened
-at `github.com/aikios/homelab`.** Everything below is the state to resume from.
-
-What exists and runs live on the server (all verified):
-- **services/** — rain-notifier (08:00 timer), news-notifier (removed 2026-10-28; was a 2s `--listen` resident
-  + 09:00 news timer), media-concierge (resident Discord Tool-Runner bot). All run from
-  this checkout via systemd; media-concierge's agent turn was smoke-tested on anthropic
-  1.13.0.
-- **libs/core** — config / ha / notify (Discord REST primitives) / ui (the shared
-  `Messenger` protocol + `Discord` REST client the notifiers program against).
-- **stacks/** — 6 third-party apps as compose + scrubbed `.env.example` (config
-  captures only; the containers still run from `~/services/<stack>`, NOT the repo —
-  running host-up's stack portion here would clash by `container_name`).
-- **TV stack** — stream-resolver (blacklodge + vega), tv-launcher (blacklodge),
-  media-transcoder (`:submit,notify` on blacklodge, `:worker` on vega).
-- **deploy/** — `install.sh <svc> [<cmd>...]` (migrate.py → `uv sync --all-packages`
-  → `scripts/setup.sh` if present → install units, optionally only `<svc>-<cmd>.*`;
-  units run `uv run --no-sync` so all members coexist in one venv) and
-  `host-up.sh [host]` (reads `deploy/hosts/hosts.local.yml`; `svc:cmd,cmd` entries).
-
-Key mechanics to remember:
+## Mechanics
 - **Units are host-agnostic templates** (`%%DEPLOY_USER%%` / `%%REPO%%` / `%%UV%%`);
-  `install.sh` substitutes real values at install time. Edit the template, re-run
-  `install.sh`, not the installed `/etc/systemd/system/*` copies.
-- **Secrets:** cross-service creds in gitignored `secrets/shared.env` (via
-  `HOMELAB_SHARED_ENV`); per-service keys in `services/<svc>/.env`; stack creds in
-  `stacks/<app>/.env`; host inventory in `deploy/hosts/hosts.local.yml`. Repo is
-  fully de-personalized (no names/IPs/coords/usernames); history was squashed clean.
-- **Git remote** is HTTPS via gh's credential helper (no SSH key on this host). The
-  gh token has `repo` scope.
+  `deploy/install.sh <svc> [<cmd>...]` fills them in. Edit the template and re-run it (ship
+  does), not the installed `/etc/systemd/system/*` copies. All services share one venv.
+- **Secrets:** shared creds in `secrets/shared.env` (found through `HOMELAB_SHARED_ENV`);
+  per-service keys in `services/<svc>/.env`; stack creds in `stacks/<app>/.env`. HA home
+  coordinates come from a sudo-read of the live Home Assistant config.
+- **Git remote** is HTTPS via gh's credential helper.
+- To try the bot without Discord: `media-concierge-dm "<message>"` on blacklodge runs one
+  real agent turn (it spends API credit and can really delete things).
 
-Open follow-ups (none blocking; also in SPEC.md "Open / to decide later"):
-- media-concierge carries **pre-existing ruff (71) / ty (~20)** debt — not from the
-  migration; clean up as its own pass (touches live code).
-- Two secret-scanning sub-toggles (non-provider patterns, validity checks) didn't
-  flip via the old gh's API — enable in GitHub Settings → Code security if wanted.
-- The pre-repo `~/services/{rain-alert,topic-watcher,mediabot}` and `~/vizio_watch`
-  were retired 2026-10-26 (archived in `~/backups/pre-repo-services-2026-10-26.tgz`);
-  the `~/services/<stack>` compose dirs remain the running copies for the containers.
-- Optional: a `Messenger` adapter so media-concierge's discord.py bot presents the same
-  outbound interface (deferred — its Gateway event loop isn't a `Messenger`).
-- Optional: LICENSE + repo topics for the public repo.
+Open follow-ups are in SPEC.md "Open / to decide later".

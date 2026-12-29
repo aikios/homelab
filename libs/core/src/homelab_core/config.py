@@ -1,7 +1,7 @@
 """Environment / secret loading shared by homelab services.
 
 Secrets live in per-host ``.env`` files that are never committed. Several
-services reuse one shared ``.env`` (historically mediabot's) for the Discord bot
+services reuse one shared ``.env`` (``secrets/shared.env``) for the Discord bot
 credentials; point ``HOMELAB_SHARED_ENV`` at it, or pass a path explicitly.
 """
 from __future__ import annotations
