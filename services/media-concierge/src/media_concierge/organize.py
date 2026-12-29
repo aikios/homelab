@@ -18,6 +18,7 @@ from guessit import guessit
 from . import join
 from .clients.arr import Radarr, Sonarr
 from .config import CFG
+from .titles import no_article, norm
 
 JUNK_NAMES = {".DS_Store"}
 JUNK_GLOBS = ["._*", "*.nfo.bak", "*sample*", "*.txt", "*.exe", "*.lnk", "RARBG*", "*.jpg"]
@@ -62,16 +63,6 @@ def _part_of(name: str) -> int | None:
     return int(n) if n.isdigit() else _PART_WORDS[n]
 
 
-def _norm(title: str) -> str:
-    """Title for comparison: case, punctuation and "&" folded."""
-    t = (title or "").casefold().replace("&", " and ").replace("'", "").replace("\u2019", "")
-    return " ".join(re.sub(r"[\W_]+", " ", t).split())
-
-
-def _no_article(norm: str) -> str:
-    return re.sub(r"^(?:the|a|an) (?=.)", "", norm)
-
-
 def _pick_movie_hit(hits: list[dict], name: str, title: str,
                     year: int | None) -> tuple[dict | None, list[dict]]:
     """Choose the lookup hit for a movie: (hit, []), or (None, the films it could be).
@@ -94,15 +85,15 @@ def _pick_movie_hit(hits: list[dict], name: str, title: str,
             return None, hits
 
     # the whole name is a title ("2001 A Space Odyssey"): its number isn't a year
-    whole = [h for h in hits if _norm(h["title"]) == _norm(name)]
-    if whole and year is not None and str(year) in _norm(name).split():
+    whole = [h for h in hits if norm(h["title"]) == norm(name)]
+    if whole and year is not None and str(year) in norm(name).split():
         return (whole[0], []) if len(whole) == 1 else (None, whole)
 
-    key = _norm(title)
-    exact = [h for h in hits if _norm(h["title"]) == key]
-    loose = [h for h in hits if _no_article(_norm(h["title"])) == _no_article(key)]
-    alt = [h for h in hits if key in {_norm(h.get("originalTitle") or ""),
-                                     *(_norm(a.get("title") or "") for a in h.get("alternateTitles") or [])}]
+    key = norm(title)
+    exact = [h for h in hits if norm(h["title"]) == key]
+    loose = [h for h in hits if no_article(norm(h["title"])) == no_article(key)]
+    alt = [h for h in hits if key in {norm(h.get("originalTitle") or ""),
+                                     *(norm(a.get("title") or "") for a in h.get("alternateTitles") or [])}]
     if year is None:
         fits = loose or alt or hits
         return (fits[0], []) if len(fits) == 1 else (None, fits)
@@ -288,47 +279,6 @@ def _left_behind(src: Path) -> list[str]:
     return [str(p.relative_to(src)) for p in _video_files(src)] if src.is_dir() else []
 
 
-def import_file(path: str, ident: Identity, copy: bool = False) -> dict:
-    """Move/copy the identified video (+ sibling subs) into the library. Returns result dict."""
-    src = Path(path)
-    vid = _biggest_video(src)
-    if not vid:
-        raise ValueError(f"no video file found under {path}")
-
-    op = shutil.copy2 if copy else shutil.move
-    joined: list[str] = []
-    if ident.kind == "movie":
-        folder, dest, files = _file_movie(_video_files(src) or [vid], ident, op)
-        base, moved = folder.name, [dest]
-        joined = [f.name for f in files] if len(files) > 1 else []
-    else:
-        se = f"S{ident.season or 1:02d}E{ident.episode or 1:02d}"
-        folder = Path(CFG.media_shows) / _safe(ident.title) / f"Season {ident.season or 1:02d}"
-        base = f"{_safe(ident.title)} - {se}"
-        folder.mkdir(parents=True, exist_ok=True)
-        dest_vid = folder / f"{base}{vid.suffix.lower()}"
-        if dest_vid.exists():
-            raise FileExistsError(f"already in the library, not overwriting: {dest_vid}")
-        op(str(vid), str(dest_vid))
-        moved = [str(dest_vid)]
-
-    # carry sibling subtitle files, renamed to match + keep language suffix
-    # (not for joined parts: each part's subtitle covers only that part)
-    for sib in [] if joined else list(vid.parent.iterdir()):
-        if sib.suffix.lower() in SUB_EXT and sib.is_file():
-            lang = ""
-            m = re.search(r"\.([a-z]{2,3})(\.forced)?" + re.escape(sib.suffix) + r"$", sib.name, re.I)
-            if m:
-                lang = "." + m.group(1).lower() + (m.group(2) or "")
-            dest_sub = folder / f"{base}{lang or '.und'}{sib.suffix.lower()}"
-            op(str(sib), str(dest_sub))
-            moved.append(str(dest_sub))
-
-    junk = clean_junk(str(src)) if src.is_dir() else []
-    return {"library_path": str(folder), "files": moved, "cleaned": junk,
-            "joined": joined, "left_behind": _left_behind(src), "identity": ident.__dict__}
-
-
 # ───────────────  full-download import (single file OR season pack)  ───────────────
 
 def _video_files(path: Path) -> list[Path]:
@@ -342,37 +292,51 @@ def _video_files(path: Path) -> list[Path]:
     )
 
 
-def _carry_subs(vid: Path, folder: Path, base: str, op, moved: list[str]) -> None:
-    """Move/copy sidecar subs that belong to THIS video (strict stem match, so a
-    season pack sharing one folder does not cross-wire subtitles between episodes)."""
-    for sib in vid.parent.iterdir():
+def video_count(path: str) -> int:
+    return len(_video_files(Path(path)))
+
+
+def _carry_subs(vid: Path, folder: Path, base: str, op, moved: list[str],
+                every: bool = False) -> None:
+    """Move/copy the sidecar subs beside `vid`. Only the ones named after it, so a season
+    pack or the downloads folder doesn't cross-wire subtitles; `every`: all of them, for a
+    movie that has the folder to itself. Never overwrites one already carried."""
+    for sib in sorted(vid.parent.iterdir()):
         if sib.suffix.lower() not in SUB_EXT or not sib.is_file():
             continue
-        if not sib.stem.lower().startswith(vid.stem.lower()):
+        mine = sib.stem.lower().startswith(vid.stem.lower())
+        if not mine and not every:
             continue
         lang = ""
         m = re.search(r"\.([a-z]{2,3})(\.forced)?" + re.escape(sib.suffix) + r"$", sib.name, re.I)
         if m:
             lang = "." + m.group(1).lower() + (m.group(2) or "")
-        suffix = lang or ".und"
-        dest_sub = str(folder / (base + suffix + sib.suffix.lower()))
-        op(str(sib), dest_sub)
-        moved.append(dest_sub)
+        elif "english" in sib.stem.lower():
+            lang = ".en"
+        dest_sub = folder / (base + (lang or ".und") + sib.suffix.lower())
+        if dest_sub.exists():
+            continue
+        op(str(sib), str(dest_sub))
+        moved.append(str(dest_sub))
 
 
 def import_download(path: str, title_hint: str | None = None, kind_hint: str = "auto",
-                    copy: bool = False) -> dict:
-    """File a finished download into the library. Unlike import_file this handles a
-    multi-episode season pack: every episode video is placed as Title - SxxExx.ext.
+                    copy: bool = False, ident: Identity | None = None) -> dict:
+    """File a video, or a folder of them, into the library. Every episode of a season pack
+    is placed as Title - SxxExx.ext.
     A movie is filed as Title (Year), joined first when it comes in parts (join.py).
     "left_behind" lists the videos that stayed in the download. Returns a result dict
-    with every imported path so the caller can subtitle each one."""
+    with every imported path; `intake` takes it from there (subtitles, Jellyfin). `ident`:
+    an identification already confirmed. Raises, with nothing moved, if it can't place any."""
     src = Path(path)
+    shared = [getattr(CFG, k, None) for k in ("media_downloads", "media_movies", "media_shows")]
+    if src.resolve() in {Path(p).resolve() for p in shared if p}:
+        raise ValueError(f"{path} holds many titles; name one file or folder in it")
     vids = _video_files(src)
     if not vids:
         raise ValueError(f"no video file found under {path}")
 
-    ident = identify(path, title_hint, kind_hint)
+    ident = ident or identify(path, title_hint, kind_hint)
     if kind_hint == "movie":
         ident.kind = "movie"
     elif kind_hint in ("show", "episode"):
@@ -391,7 +355,7 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
         if len(files) > 1:
             joined = [f.name for f in files]
         else:
-            _carry_subs(files[0], folder, folder.name, op, moved)
+            _carry_subs(files[0], folder, folder.name, op, moved, every=src.is_dir())
         library_path = str(folder)
     else:
         series = _safe(ident.title)
@@ -402,6 +366,8 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
             ep = g.get("episode")
             if isinstance(ep, list):
                 ep = ep[0] if ep else None
+            if len(vids) == 1 and ident.episode:   # a hint may name it ("Show S01E03")
+                season, ep = ident.season or 1, ident.episode
             if not isinstance(ep, int):
                 skipped.append(vid.name)
                 continue
@@ -415,6 +381,10 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
             op(str(vid), str(dest))
             moved.append(str(dest)); imported.append(str(dest))
             _carry_subs(vid, folder, base, op, moved)
+
+        if not imported:
+            raise ValueError(f"nothing could be placed: {', '.join(skipped)}. If the episode "
+                             'number is missing, give it: title_hint "Show S01E02".')
 
     junk = clean_junk(str(src)) if src.is_dir() else []
     if src.is_dir():

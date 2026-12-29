@@ -24,19 +24,19 @@ from __future__ import annotations
 
 import argparse
 import os
-import subprocess
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import trash as trash_bin
+from .clients.jellyfin import scan_until
 from .config import CFG
+from .titles import named
 
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".webm", ".wmv"}
 FILES_WAIT_SECS = 20   # for an arr's background delete
-SCAN_WAIT_SECS = 60    # per scan; a full one takes ~30 s
 POLL_SECS = 2
 
 
@@ -62,16 +62,6 @@ class Result:
     line: str
 
 
-def _trash(path: str) -> None:
-    subprocess.run([str(Path(sys.executable).with_name("trash-put")), path],
-                   check=True, capture_output=True, timeout=600)
-
-
-def _norm(s: str) -> str:
-    """Titles differ in punctuation between Jellyfin and the arrs (Mega-Jail / Mega Jail)."""
-    return "".join(c for c in s.casefold() if c.isalnum()) or s.casefold()
-
-
 def trash_targets(path: str, root: str, kind: str = "movie") -> list[str]:
     """What to trash for a title no arr deletes. Show: its folder. Movie: its folder when
     that holds no other video, else the file and its same-stem sidecars."""
@@ -89,7 +79,7 @@ def trash_targets(path: str, root: str, kind: str = "movie") -> list[str]:
 
 class Remover:
     def __init__(self, jf: Any, radarr: Any, sonarr: Any, roots: dict[str, str] | None = None,
-                 trash: Callable[[str], None] = _trash,
+                 trash: Callable[[str], None] = trash_bin.put,
                  sleep: Callable[[float], None] = time.sleep):
         self.jf = jf
         self.arrs = {"movie": radarr, "show": sonarr}
@@ -116,22 +106,17 @@ class Remover:
     def find(self, title: str, kind: str) -> list[Target]:
         """Every library title called `title` ("Name" or "Name (Year)"), whether Jellyfin,
         the arr or both know it."""
-        want = _norm(title)
-
-        def named(name: str, year: int | None) -> bool:
-            return want in (_norm(name), _norm(f"{name} ({year})"))
-
         entries = self.arrs[kind].list()
         by_id = {e["id"]: e for e in entries}
         out, paired = [], set()
         for it in self.jf.items(("Movie",) if kind == "movie" else ("Series",)):
             t = self.target(kind, it, entries)
             e = by_id.get(t.arr_id)
-            if named(t.name, t.year) or (e and named(e["title"], e.get("year"))):
+            if named(title, t.name, t.year) or (e and named(title, e["title"], e.get("year"))):
                 out.append(t)
                 paired.add(t.arr_id)
         for e in entries:
-            if e["id"] not in paired and named(e["title"], e.get("year")):
+            if e["id"] not in paired and named(title, e["title"], e.get("year")):
                 path = e.get("path") or ""
                 if kind == "movie":
                     path = (e.get("movieFile") or {}).get("path") or ""
@@ -140,12 +125,11 @@ class Remover:
         return out
 
     # ---- removing ----
-    def _wait(self, done: Callable[[], bool], secs: float) -> bool:
-        for _ in range(int(secs / POLL_SECS)):
-            if done():
-                return True
+    def _wait_gone(self, path: str) -> None:
+        for _ in range(FILES_WAIT_SECS // POLL_SECS):
+            if not os.path.exists(path):
+                return
             self.sleep(POLL_SECS)
-        return done()
 
     def _remove_one(self, t: Target, delete_files: bool) -> str:
         if t.arr_id is not None:
@@ -153,7 +137,7 @@ class Remover:
             via = "Radarr" if t.kind == "movie" else "Sonarr"
             if not delete_files:
                 return f"removed from {via}, files kept: {t.name}"
-            self._wait(lambda: not os.path.exists(t.arr_path), FILES_WAIT_SECS)
+            self._wait_gone(t.arr_path)
             if not t.path or not os.path.exists(t.path):
                 return f"deleted via {via}: {t.name}"
         elif not delete_files:
@@ -184,14 +168,12 @@ class Remover:
 
     def _sync(self, gone: list[Target]) -> list[str]:
         names = {t.item_id: t.name for t in gone if t.item_id}
-        left: set[str] = set()
-        for _ in range(2):
-            self.jf.refresh()
-            self.sleep(POLL_SECS)   # let the scan start before asking whether it's done
-            self._wait(lambda: not self.jf.scanning(), SCAN_WAIT_SECS)
-            left = names.keys() & {i["Id"] for i in self.jf.items()}
-            if not left:
-                break
+
+        def still_listed() -> set[str]:
+            return names.keys() & {i["Id"] for i in self.jf.items()}
+
+        left = set() if scan_until(self.jf, lambda: not still_listed(), self.sleep) \
+            else still_listed()
         lines = [f"Jellyfin STILL lists {names[i]} after two scans" for i in sorted(left)]
         for kind in sorted({t.kind for t in gone if t.item_id not in left}):
             self.jf.rebuild_card(kind)

@@ -1,6 +1,8 @@
 """Jellyfin API client — library inventory, targeted/full rescan, delete, played state."""
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -125,6 +127,26 @@ class Jellyfin:
                 self._j("DELETE", f"/Items/{v['Id']}/Images/Primary")
             self._j("POST", f"/Items/{v['Id']}/Refresh",
                     params={"metadataRefreshMode": "Default", "imageRefreshMode": "Default"})
+
+
+SCAN_WAIT_SECS = 60    # per scan; a full one takes ~30 s
+SCAN_POLL_SECS = 2
+
+
+def scan_until(jf: Any, done: Callable[[], bool],
+               sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Scan the library and wait until `done()`; scan once more if it isn't by the end of
+    the first. Never fire a scan and claim the result: one can miss a change on disk."""
+    for _ in range(2):
+        jf.refresh()
+        sleep(SCAN_POLL_SECS)   # let it start before asking whether it's over
+        for _ in range(SCAN_WAIT_SECS // SCAN_POLL_SECS):
+            if not jf.scanning():
+                break
+            sleep(SCAN_POLL_SECS)
+        if done():
+            return True
+    return False
 
 
 if __name__ == "__main__":

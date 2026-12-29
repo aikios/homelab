@@ -7,6 +7,7 @@ offers a raw search preview.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -52,6 +53,24 @@ class _Arr:
         q = self._j("GET", "/queue", params={"pageSize": 200, "includeMovie": True,
                                              "includeEpisode": True, "includeSeries": True})
         return q.get("records", q) if isinstance(q, dict) else q
+
+    def history(self, download_id: str, since: float = 0) -> list[dict]:
+        """What this arr did with one download (its infohash) after `since`: "grabbed",
+        "downloadFolderImported" (data.importedPath, one per file), "downloadFailed"..."""
+        return self._history({"downloadId": download_id.upper()}, since)   # case-sensitive
+
+    def download_id(self, guid: str, since: float = 0) -> str | None:
+        """The infohash of the release grabbed by `guid` (what `grab_release` was given)."""
+        for h in self._history({}, since):
+            if h["eventType"] == "grabbed" and h["data"].get("guid") == guid \
+                    and h.get("downloadId"):
+                return h["downloadId"].lower()
+        return None
+
+    def _history(self, params: dict, since: float) -> list[dict]:
+        q = {"pageSize": 500, "sortKey": "date", "sortDirection": "descending", **params}
+        return [h for h in self._j("GET", "/history", params=q)["records"]
+                if datetime.fromisoformat(h["date"].replace("Z", "+00:00")).timestamp() >= since]
 
     def grab_release(self, guid: str, indexer_id: int) -> dict:
         """POST a release the arr previously returned -> arr grabs via its download client."""
@@ -154,6 +173,9 @@ class Sonarr(_Arr):
 
     def episodes(self, series_id: int) -> list[dict]:
         return self._j("GET", "/episode", params={"seriesId": series_id})
+
+    def episode_files(self, series_id: int) -> list[dict]:
+        return self._j("GET", "/episodefile", params={"seriesId": series_id}) or []
 
     def delete(self, series_id: int, delete_files: bool = True) -> None:
         self._j("DELETE", f"/series/{series_id}", params={"deleteFiles": delete_files})

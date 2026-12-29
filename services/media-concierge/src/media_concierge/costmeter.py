@@ -7,8 +7,9 @@ Warns on Discord when it drops below MEDIA_CONCIERGE_COST_WARN_USD.
 """
 from __future__ import annotations
 
-import json
 import time
+
+from homelab_core.state import JsonFile
 
 from .config import CFG
 
@@ -25,23 +26,13 @@ PRICES: dict[str, tuple[float, float, float, float]] = {
 }
 _DEFAULT_PRICE = (5.0, 25.0, 6.25, 0.50)
 
-_PATH = CFG.state_dir / "cost.json"
 
-
-def _load() -> dict:
-    if _PATH.exists():
-        try:
-            return json.loads(_PATH.read_text())
-        except json.JSONDecodeError:
-            pass
+def _fresh() -> dict:
     return {"remaining_usd": float(CFG.cost_credit_start), "spent_usd": 0.0,
             "turns": 0, "last_warn": 0.0, "configured": CFG.cost_credit_start > 0}
 
 
-def _save(d: dict) -> None:
-    tmp = _PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=1))
-    tmp.replace(_PATH)
+_STORE = JsonFile(CFG.state_dir / "cost.json", _fresh)
 
 
 def price_turn(model: str, usages: list) -> float:
@@ -59,39 +50,39 @@ def price_turn(model: str, usages: list) -> float:
 def record(model: str, usages: list) -> tuple[float, dict]:
     """Price this turn, subtract from remaining, persist. Returns (turn_cost, state)."""
     cost = price_turn(model, usages)
-    d = _load()
+    d = _STORE.load()
     d["spent_usd"] = round(d.get("spent_usd", 0.0) + cost, 4)
     d["remaining_usd"] = round(d.get("remaining_usd", 0.0) - cost, 4)
     d["turns"] = d.get("turns", 0) + 1
-    _save(d)
+    _STORE.save(d)
     return cost, d
 
 
 def add_credit(usd: float) -> dict:
-    d = _load()
+    d = _STORE.load()
     d["remaining_usd"] = round(d.get("remaining_usd", 0.0) + usd, 4)
     d["configured"] = True
     d["last_warn"] = 0.0
-    _save(d)
+    _STORE.save(d)
     return d
 
 
 def set_remaining(usd: float) -> dict:
-    d = _load()
+    d = _STORE.load()
     d["remaining_usd"] = round(usd, 4)
     d["configured"] = True
     d["last_warn"] = 0.0
-    _save(d)
+    _STORE.save(d)
     return d
 
 
 def status() -> dict:
-    return _load()
+    return _STORE.load()
 
 
 def check_warn() -> str | None:
     """Return a warning string if credit is low and we haven't warned recently."""
-    d = _load()
+    d = _STORE.load()
     if not d.get("configured"):
         return None
     rem = d.get("remaining_usd", 0.0)
@@ -100,7 +91,7 @@ def check_warn() -> str | None:
     if time.time() - d.get("last_warn", 0.0) < CFG.cost_warn_cooldown_h * 3600:
         return None
     d["last_warn"] = time.time()
-    _save(d)
+    _STORE.save(d)
     spent = d.get("spent_usd", 0.0)
     if rem <= 0:
         return (f"🛑 API credit estimate is **${rem:.2f}** (spent ~${spent:.2f}). "

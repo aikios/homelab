@@ -24,10 +24,11 @@ Runs from `housekeeping.main` (every 6 h) as `removal.run()`. By hand:
 """
 from __future__ import annotations
 
-import json
 import os
 import time
 from pathlib import Path
+
+from homelab_core.state import JsonFile
 
 from .config import CFG
 from .removal import Remover
@@ -50,19 +51,13 @@ def candidates(movies: list[dict], playing: set[str]) -> dict[str, dict]:
 
 class WatchedCleanup:
     def __init__(self, path: Path = _STATE, grace: float = GRACE_SECS):
-        self.path, self.grace = path, grace
-
-    def _load(self) -> dict:
-        try:
-            return json.loads(self.path.read_text())
-        except (OSError, ValueError):
-            return {}
+        self.store, self.grace = JsonFile(path), grace
 
     def run(self, remover: Remover, now: float | None = None,
             dry_run: bool = False) -> list[str]:
         now = time.time() if now is None else now
         jf = remover.jf
-        state = self._load()
+        state = self.store.load()
         cands = candidates(jf.movies_userdata(), jf.now_playing_ids())
         keep: dict[str, dict] = {}
         lines = []
@@ -88,5 +83,5 @@ class WatchedCleanup:
         for iid in state.keys() - cands.keys():
             lines.append(f"kept (no longer watched/idle): {state[iid].get('name')}")
         if not dry_run:
-            self.path.write_text(json.dumps(keep, indent=1))
+            self.store.save(keep)
         return lines

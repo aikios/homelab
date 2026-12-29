@@ -4,10 +4,13 @@ version = "0.1.0"
 description = "Resolves working live sports streams (headless Chromium) and relays them to the TV via an HLS proxy"
 requires-python = ">=3.10"
 # Pinned: scripts/setup.sh downloads the Chromium build matching this version.
-dependencies = ["playwright==1.64.0"]
+dependencies = ["playwright==1.64.0", "homelab-core"]
 
 [project.scripts]
 stream-resolver = "stream_resolver.server:main"
+
+[tool.uv.sources]
+homelab-core = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

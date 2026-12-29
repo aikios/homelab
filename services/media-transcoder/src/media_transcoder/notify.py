@@ -17,6 +17,8 @@ import json
 import os
 import time
 
+from homelab_core.state import JsonFile
+
 BASE = os.path.expanduser(os.environ.get("MEDIA_TRANSCODER_QUEUE_DIR", "~/reencode_farm"))
 STATE = os.path.join(BASE, "notified.json")
 MAX_LINES = 15  # per DM; the rest are summarised as "...and N more"
@@ -115,19 +117,8 @@ def filed_jobs():
     return out
 
 
-def load_state():
-    try:
-        with open(STATE) as f:
-            return set(json.load(f))
-    except (ValueError, OSError):
-        return None
-
-
-def save_state(ids):
-    tmp = STATE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(sorted(ids), f)
-    os.replace(tmp, STATE)
+def _state():
+    return JsonFile(STATE, lambda: None)    # None: first run
 
 
 def notify_results():
@@ -140,9 +131,9 @@ def notify_results():
 
 def _notify_results():
     jobs = filed_jobs()
-    seen = load_state()
+    seen = _state().load()
     if seen is None:  # first run: don't replay the backlog
-        save_state({j["id"] for j in jobs})
+        _state().save(sorted({j["id"] for j in jobs}))
         log(f"seeded with {len(jobs)} already-filed job(s)")
         return 0
     new = [j for j in jobs if j["id"] not in seen]
@@ -161,7 +152,7 @@ def _notify_results():
         msgs.append("ℹ️ Skipped:\n" + bullets(groups["skip"]))
     # Only mark as reported once delivered, so a Discord outage retries next fire.
     if all(send(m) for m in msgs):
-        save_state(seen | {j["id"] for j in new})
+        _state().save(sorted({*seen, *(j["id"] for j in new)}))
     log(f"reported {len(new)} job(s)")
     return len(new)
 

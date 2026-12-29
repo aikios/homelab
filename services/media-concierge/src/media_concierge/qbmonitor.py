@@ -18,17 +18,17 @@ restarts; on the very first run existing torrents are recorded silently (no
 """
 from __future__ import annotations
 
-import json
 import os
 import time
 from collections.abc import Callable
-from typing import Any
+
+from homelab_core.state import JsonFile
 
 from . import jobs
 from .clients.qbit import Qbit
 from .config import CFG
 
-_PATH = CFG.state_dir / "qbmon.json"
+_STORE = JsonFile(CFG.state_dir / "qbmon.json")
 
 SUMMARY_SECS = int(os.getenv("MEDIA_CONCIERGE_QBMON_SUMMARY_MIN", "5")) * 60
 STALL_SECS = int(os.getenv("MEDIA_CONCIERGE_QBMON_STALL_MIN", "10")) * 60
@@ -63,35 +63,10 @@ def _fmt_eta(secs: int) -> str:
     return f"{secs // 86400}d"
 
 
-def _load() -> dict[str, Any]:
-    try:
-        return json.loads(_PATH.read_text())
-    except Exception:  # noqa: BLE001
-        return {}
-
-
-def _save(d: dict[str, Any]) -> None:
-    tmp = _PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=1))
-    tmp.replace(_PATH)
-
-
-def _covered_by_job(infohash: str, name: str) -> bool:
-    """True if an open bot job already tracks this torrent (so its own handler will
-    post the import result — don't double-announce completion)."""
-    try:
-        open_jobs = jobs.open_jobs()
-    except Exception:  # noqa: BLE001
-        return False
-    key = name.split(" (")[0].lower()
-    for j in open_jobs:
-        if j.kind == "magnet" and (j.detail.get("infohash") or "").lower() == infohash:
-            return True
-        if j.kind == "download" and j.title.split(" (")[0].lower() in name.lower():
-            return True
-        if key and key in j.title.lower():
-            return True
-    return False
+def _covered_by_job(infohash: str) -> bool:
+    """True if a bot job tracks this torrent: `intake` posts the import result, so don't
+    announce its completion too."""
+    return any((j.detail.get("infohash") or "").lower() == infohash for j in jobs.all_jobs())
 
 
 def tick(notify: Callable[[str], None], torrents: list[dict] | None = None,
@@ -104,7 +79,7 @@ def tick(notify: Callable[[str], None], torrents: list[dict] | None = None,
         except Exception:  # noqa: BLE001
             return
     now = now or time.time()
-    st = _load()
+    st = _STORE.load()
     seeded = bool(st.get("seeded"))
     seen: dict[str, dict] = st.get("t", {})
     msgs: list[str] = []
@@ -138,7 +113,7 @@ def tick(notify: Callable[[str], None], torrents: list[dict] | None = None,
         if pct >= 100 and not rec["done"]:                # completed
             rec["done"] = True
             rec["stalled"] = False
-            if not _covered_by_job(h, name):
+            if not _covered_by_job(h):
                 msgs.append(f"✅ finished downloading: {name}")
             continue
 
@@ -182,7 +157,7 @@ def tick(notify: Callable[[str], None], torrents: list[dict] | None = None,
 
     st["t"] = seen
     st["seeded"] = True
-    _save(st)
+    _STORE.save(st)
 
     for m in msgs:
         try:

@@ -18,16 +18,15 @@ hardlink), but the arrs' free-space check counts the full file size anyway.
 """
 from __future__ import annotations
 
-import json
 import os
-import subprocess
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import disk
+from homelab_core.state import JsonFile
+
+from . import disk, trash
 from .clients.arr import Radarr, Sonarr
 from .clients.qbit import Qbit
 from .config import CFG
@@ -93,14 +92,8 @@ class StuckImports:
     """Owner DM, once per stuck download (and again only if its reason changes)."""
 
     def __init__(self, path: Path = _STATE):
-        self.path = path
+        self.store = JsonFile(path)
         self.last = 0.0
-
-    def _load(self) -> dict:
-        try:
-            return json.loads(self.path.read_text())
-        except (OSError, ValueError):
-            return {}
 
     def tick(self, notify: Callable[[str], None], items: list[dict] | None = None,
              now: float | None = None) -> None:
@@ -110,7 +103,7 @@ class StuckImports:
                 return
             self.last = now
             items = stuck_items()
-        seen = self._load()
+        seen = self.store.load()
         cur = {}
         for it in items:
             rec = seen.get(it["key"])
@@ -125,9 +118,7 @@ class StuckImports:
                 except Exception as e:  # noqa: BLE001
                     print(f"stuck-import DM failed, will retry: {e}")
             cur[it["key"]] = rec
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(cur, indent=1))
-        tmp.replace(self.path)
+        self.store.save(cur)
 
 
 def orphan_downloads(torrents: list[dict], downloads: str | None = None,
@@ -185,9 +176,8 @@ def _subs_compat() -> list[str]:
 
 
 def _empty_trash() -> str:
-    p = subprocess.run([str(Path(sys.executable).with_name("trash-empty")), "-f"],
-                       check=False, capture_output=True, text=True, timeout=600)
-    return f"trash-empty exit {p.returncode}"
+    trash.empty()
+    return "trash emptied"
 
 
 def _dm(text: str) -> None:

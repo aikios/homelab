@@ -18,11 +18,12 @@ from urllib.parse import unquote_plus
 import httpx
 from anthropic import beta_tool
 
-from . import costmeter, ctx, disk, indexer_search, jobs, organize, removal, subs
+from . import costmeter, ctx, disk, indexer_search, intake, jobs, organize, removal, trash
 from .clients.arr import Radarr, Sonarr
 from .clients.jellyfin import Jellyfin
 from .clients.qbit import Qbit
 from .config import CFG
+from .titles import named
 
 _ACTIONS = CFG.log_dir / "actions.jsonl"
 
@@ -410,10 +411,9 @@ def grab(kind: str, guid: str, indexer_id: int, target_title: str,
     app = Radarr() if kind == "movie" else Sonarr()
     # flip the title to monitored so import isn't rejected
     if kind == "movie":
-        m = next((x for x in Radarr().list()
-                  if x["title"].lower() == target_title.lower()), None)
-        if m and not m["monitored"]:
-            m["monitored"] = True
+        fits = [x for x in app.list() if named(target_title, x["title"], x.get("year"))]
+        if len(fits) == 1 and not fits[0]["monitored"]:
+            m = {**fits[0], "monitored": True}
             app._j("PUT", f"/movie/{m['id']}", json=m)  # noqa: SLF001
     app.grab_release(guid, indexer_id)
     j = jobs.create("download", target_title, channel_id, media_kind=kind, guid=guid,
@@ -425,18 +425,20 @@ def grab(kind: str, guid: str, indexer_id: int, target_title: str,
 
 @beta_tool
 def import_file(path: str, kind: str = "auto", title_hint: str | None = None,
-                confirmed: bool = False) -> str:
-    """Identify a loose file/folder already on disk and file it into the Jellyfin library
-    with the correct Title (Year) / SxxExx layout, then trigger a scan.
+                confirmed: bool = False, subs_lang: str = "en", subs_mode: str = "soft") -> str:
+    """Identify a file or folder already on disk and FULL-import it into the library, like
+    `add_magnet` does: Title (Year) / SxxExx layout (season packs included), styled subs,
+    Jellyfin. The poller posts the final result; do not attach subs or scan yourself.
 
     First call with confirmed=False to see the identification; call again with
     confirmed=True once the user agrees.
 
     Args:
-        path: absolute path to the file or folder (often under /media/downloads).
+        path: absolute path to the one file or folder (often under /media/downloads).
         kind: "movie", "show", or "auto".
         title_hint: override if the filename is garbage; "Title (Year) tmdb:ID" is exact.
         confirmed: set True only after the user confirms the identification.
+        subs_lang / subs_mode: as for add_magnet.
     """
     ident = organize.identify(path, title_hint, kind)
     if kind == "movie" and ident.kind != "movie":
@@ -446,22 +448,27 @@ def import_file(path: str, kind: str = "auto", title_hint: str | None = None,
     if ident.kind == "movie" and ident.confidence == "ambiguous":
         return organize.ambiguous_message(ident) + " Ask him; nothing was moved."
     if not confirmed:
+        n = organize.video_count(path)
         cand = "\n".join(f"    - {c}" for c in ident.candidates[:4])
         return (f"Identified as {ident.kind}: **{ident.title} ({ident.year})** "
                 f"[{ident.confidence}]"
                 + (f" S{ident.season:02d}E{ident.episode:02d}"
-                   if ident.kind == "episode" and ident.season else "")
+                   if ident.kind == "episode" and n == 1 and ident.season and ident.episode
+                   else f" · {n} videos" if n > 1 else "")
                 + (f"\n  other matches:\n{cand}" if cand else "")
                 + "\n  confirm to file it into the library.")
-    result = organize.import_file(path, ident)
-    Jellyfin().refresh()
-    _log("import_file", path=path, dest=result["library_path"])
-    note = organize.leftovers_note(result, path)
-    return (f"Filed into {result['library_path']}\n  files: "
-            + ", ".join(Path(f).name for f in result["files"])
+    res = organize.import_download(path, kind_hint=kind, ident=ident)
+    j = jobs.create("import", f"{ident.title} ({ident.year})" if ident.year else ident.title,
+                    ctx.channel_id(), files=res["imported"], subs_lang=subs_lang,
+                    subs_mode=subs_mode, head=f"✅ filed into {res['library_path']}")
+    _log("import_file", path=path, dest=res["library_path"], job=j.id)
+    note = organize.leftovers_note(res, path)
+    return (f"Filed into {res['library_path']} (job {j.id})\n  files: "
+            + ", ".join(Path(f).name for f in res["files"])
+            + (f"\n  skipped: {', '.join(res['skipped'])}" if res["skipped"] else "")
             + (f"\n{note}" if note else "")
-            + (f"\n  cleaned {len(result['cleaned'])} junk files" if result["cleaned"] else "")
-            + "\n  Jellyfin scan triggered.")
+            + (f"\n  cleaned {len(res['cleaned'])} junk files" if res["cleaned"] else "")
+            + "\n  I'll post here once it has subs and is in Jellyfin.")
 
 
 @beta_tool
@@ -484,71 +491,8 @@ def attach_subs(video_path: str, lang: str = "en", mode: str = "soft") -> str:
               is left untouched, so the TV-friendly mp4 stays direct-playable) or
               "burn" (baked into the video, slow).
     """
-    return _attach_subs(video_path, lang, mode, ctx.channel_id())
-
-
-def _refresh_item(video_path: str) -> None:
-    """Have Jellyfin re-read one video's sidecars (after we renamed or added one)."""
-    try:
-        jf = Jellyfin()
-        item = jf.ids_by_path().get(video_path)
-        if item:
-            jf.refresh_streams(item)
-    except Exception as e:  # noqa: BLE001 — the 6 h housekeeping pass refreshes it too
-        print(f"refresh {video_path}: {e}", flush=True)
-
-
-def _attach_subs(video_path: str, lang: str, mode: str, channel_id: int) -> str:
-    p = Path(video_path)
-    if not p.is_file():
-        return f"no such file: {video_path}"
-    src = subs.pick_source(video_path, lang)
-    if src is None:
-        info = subs.probe(video_path)
-        return (f"no {lang} subtitle found for {p.name} — not embedded, no release "
-                f"sidecar, nothing online. embedded tracks: "
-                f"{[e['lang'] for e in info['embedded']] or 'none'}.")
-    kind, ref = src
-    if kind == "done":
-        if not subs.needs_restyle(video_path, lang):
-            done = subs.ensure_compat(video_path, lang)
-            if done:
-                _refresh_item(video_path)
-                return f"{p.name}: styled {lang} track updated ({'; '.join(done)})."
-            return f"{p.name} already has the current styled {lang} track."
-        # style is stale (e.g. font changed): restyle from our existing styled track
-        side = subs.our_ass(video_path, lang)
-        kind, ref = ("sidecar", str(side)) if side else ("embedded", "0")
-    note = {"embedded": "embedded track (release-synced)",
-            "sidecar": "release sidecar (synced)",
-            "online": "fetched online — check timing"}[kind]
-    try:
-        if kind == "embedded":
-            ass = subs.to_styled_ass(video_path, embedded_rel_index=ref)
-        else:
-            ass = subs.to_styled_ass(ref)
-    except Exception as e:  # noqa: BLE001
-        return f"subtitle conversion failed: {e}"
-
-    if mode == "soft":
-        final = subs.write_sidecar(video_path, ass, lang)
-        if kind == "online":
-            subs.cleanup_online(ref)
-        try:
-            Jellyfin().refresh()
-        except Exception as e:  # noqa: BLE001 — the next library scan picks it up anyway
-            print(f"attach_subs: jellyfin refresh failed: {e}", flush=True)
-        _log("attach_subs", video=video_path, sidecar=final, lang=lang, mode="soft",
-             source=kind)
-        return (f"Added styled {lang} subs: {subs.compat_sidecar(video_path, lang).name} "
-                f"(default, plays everywhere) + {Path(final).name} (full style); "
-                f"video untouched. source: {note}.")
-
-    j = jobs.create("burn", p.name, channel_id, video=video_path, lang=lang)
-    subs.burn_async(video_path, ass, j.id)
-    _log("attach_subs", video=video_path, lang=lang, mode="burn", job=j.id, source=kind)
-    return (f"Burning styled {lang} subs into {p.name} (job {j.id}). source: {note}. "
-            f"Slow on this box — I'll report when done.")
+    done, problem = intake.deliver([video_path], lang, mode, ctx.channel_id())
+    return "\n".join([d.text for d in done] + ([problem] if problem else []))
 
 
 @beta_tool
@@ -663,19 +607,10 @@ def empty_trash(older_than_days: int | None = None, dry_run: bool = False) -> st
             safety window); omit to empty everything now.
         dry_run: just list what would be purged; delete nothing.
     """
-    cmd = ["trash-empty", "-f"]
-    if dry_run:
-        cmd.append("--dry-run")
-    if older_than_days is not None:
-        cmd.append(str(older_than_days))
     before = disk.free_gb()
-    try:
-        p = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=600)
-    except subprocess.TimeoutExpired:
-        return "trash-empty timed out after 600s"
+    listing = trash.empty(older_than_days, dry_run)
     if dry_run:
-        listing = (p.stdout or "").strip() or "(nothing to purge)"
-        return "dry run — would purge:\n" + listing[:3500]
+        return "dry run — would purge:\n" + (listing or "(nothing to purge)")[:3500]
     _log("empty_trash", older_than_days=older_than_days)
     freed = disk.free_gb() - before
     scope = f" older than {older_than_days}d" if older_than_days is not None else ""

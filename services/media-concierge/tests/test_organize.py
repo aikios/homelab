@@ -193,6 +193,52 @@ class ImportDownload(Base):
         self.assertEqual(kept.read_bytes(), b"old")
         self.assertIn("already in library", res["skipped"][0])
 
+    def test_loose_file_takes_only_its_own_subs(self):
+        dl = self.root / "dl"
+        dl.mkdir()
+        for n in ("Recap Part 1.mkv", "Recap Part 1.en.srt", "Other Film.en.srt"):
+            (dl / n).write_text("x")
+        organize.import_download(str(dl / "Recap Part 1.mkv"),
+                                 "BOCCHI THE ROCK! Recap Part 1", "movie")
+        self.assertEqual([p.name for p in dl.iterdir()], ["Other Film.en.srt"])
+
+    def test_movie_folder_brings_all_its_subs_without_overwriting(self):
+        d = self.download("a")
+        for n in ("2_English.srt", "English SDH.srt", "Spanish.es.srt"):
+            (d / n).write_text(n)
+        res = organize.import_download(str(d), "BOCCHI THE ROCK! Recap Part 1", "movie")
+        base = Path(res["library_path"]).name
+        got = {p.name.removeprefix(base): p.read_bytes() for p in Path(res["library_path"]).iterdir()}
+        self.assertEqual(got, {".mkv": b"new", ".en.srt": b"2_English.srt",
+                               ".es.srt": b"Spanish.es.srt"})
+
+    def test_a_shared_root_is_refused(self):
+        (self.movies / "x.mkv").write_text("x")
+        with self.assertRaisesRegex(ValueError, "many titles"):
+            organize.import_download(str(self.movies), None, "movie")
+
+    def episodes(self, *names):
+        self.lookup = []
+        sonarr = mock.patch.object(organize, "Sonarr")
+        sonarr.start().return_value.lookup.return_value = [{"title": "Show", "tvdbId": 9}]
+        self.addCleanup(sonarr.stop)
+        src = self.root / "dl" / "pack"
+        src.mkdir(parents=True)
+        for n in names:
+            (src / n).write_text("x")
+        return src
+
+    def test_hint_can_name_the_episode_of_a_single_file(self):
+        src = self.episodes("junk.mkv")
+        res = organize.import_download(str(src), "Show S02E03", "show")
+        self.assertEqual([Path(p).name for p in res["imported"]], ["Show - S02E03.mkv"])
+
+    def test_nothing_placed_is_an_error_and_moves_nothing(self):
+        src = self.episodes("junk.mkv", "readme.txt")
+        with self.assertRaisesRegex(ValueError, "nothing could be placed"):
+            organize.import_download(str(src), "Show", "show")
+        self.assertEqual(len(list(src.iterdir())), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

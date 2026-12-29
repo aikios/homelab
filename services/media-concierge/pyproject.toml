@@ -13,11 +13,15 @@ dependencies = [
     "python-dotenv>=1.0",
     "trash-cli>=0.24",
     "ffsubsync>=0.4.20",
+    "homelab-core",
 ]
 
 [project.scripts]
 media-concierge = "media_concierge.bot:main"
 media-concierge-dm = "media_concierge.debug:main"
+
+[tool.uv.sources]
+homelab-core = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

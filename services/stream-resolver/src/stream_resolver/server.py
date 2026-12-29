@@ -25,6 +25,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from homelab_core.state import JsonFile
 from playwright.async_api import async_playwright
 
 PORT = int(os.environ.get("STREAM_RESOLVER_PORT", "8098"))
@@ -398,11 +399,7 @@ def _stats_file():
 def _load_stats():
     global _stats
     if _stats is None:
-        try:
-            with open(_stats_file()) as f:
-                _stats = json.load(f)
-        except Exception:
-            _stats = {}
+        _stats = JsonFile(_stats_file()).load()
     return _stats
 
 
@@ -419,10 +416,7 @@ def record_host(host, ok):
         st[host] = (o * STATS_DECAY + ok, t * STATS_DECAY + 1)
         try:
             os.makedirs(STATE_DIR, exist_ok=True)
-            tmp = _stats_file() + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(st, f)
-            os.replace(tmp, _stats_file())
+            JsonFile(_stats_file()).save(st)
         except Exception as e:
             log("stats save failed: %r" % e)
 

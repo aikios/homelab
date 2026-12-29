@@ -131,11 +131,12 @@ class Import(Base):
         self.assertEqual(list(self.movies.iterdir()), [])
         self.assertEqual(len(list(self.dl.iterdir())), 2)
 
-    def test_import_file_joins_too(self):
+    def test_a_confirmed_identification_is_used_as_is(self):
         self.clip("OVA 1.mkv", 5)
         self.clip("OVA 2.mkv", 5)
         ident = organize.identify(str(self.dl), "Film (2001)", "movie")
-        res = organize.import_file(str(self.dl), ident)
+        with mock.patch.object(organize, "identify", side_effect=AssertionError):
+            res = organize.import_download(str(self.dl), ident=ident)
         self.assertEqual(res["joined"], ["OVA 1.mkv", "OVA 2.mkv"])
 
     def test_leftover_videos_are_reported(self):

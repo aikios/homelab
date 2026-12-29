@@ -1293,6 +1293,7 @@ dependencies = [
     { name = "discord-py" },
     { name = "ffsubsync" },
     { name = "guessit" },
+    { name = "homelab-core" },
     { name = "httpx" },
     { name = "python-dotenv" },
     { name = "subliminal" },
@@ -1306,6 +1307,7 @@ requires-dist = [
     { name = "discord-py", specifier = ">=2.4" },
     { name = "ffsubsync", specifier = ">=0.4.20" },
     { name = "guessit", specifier = ">=3.8" },
+    { name = "homelab-core", editable = "libs/core" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "subliminal", specifier = ">=2.2" },
@@ -2415,11 +2417,15 @@ name = "stream-resolver"
 version = "0.1.0"
 source = { editable = "services/stream-resolver" }
 dependencies = [
+    { name = "homelab-core" },
     { name = "playwright" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "playwright", specifier = "==1.64.0" }]
+requires-dist = [
+    { name = "homelab-core", editable = "libs/core" },
+    { name = "playwright", specifier = "==1.64.0" },
+]
 
 [[package]]
 name = "subliminal"
