@@ -18,7 +18,7 @@ from urllib.parse import unquote_plus
 import httpx
 from anthropic import beta_tool
 
-from . import costmeter, ctx, disk, indexer_search, jobs, organize, subs
+from . import costmeter, ctx, disk, indexer_search, jobs, organize, removal, subs
 from .clients.arr import Radarr, Sonarr
 from .clients.jellyfin import Jellyfin
 from .clients.qbit import Qbit
@@ -557,8 +557,7 @@ def reclaim_space(target_gb: float | None = None, execute: bool = False) -> str:
 
     Args:
         target_gb: free-space target; defaults to the safety floor.
-        execute: False = just show the plan; True = actually delete (via Radarr/Sonarr,
-                 which trash the files).
+        execute: False = just show the plan; True = actually delete them.
     """
     plan = disk.reclaim_plan(target_gb)
     if not execute:
@@ -568,8 +567,7 @@ def reclaim_space(target_gb: float | None = None, execute: bool = False) -> str:
         return (f"free {plan['free_gb']} GB, target {plan['target_gb']} GB. Plan frees "
                 f"~{plan['would_free_gb']} GB:\n{body}\n(call again with execute=true to do it)")
     log = disk.execute_reclaim(plan["plan"])
-    _log("reclaim_space", target_gb=plan["target_gb"], removed=len(plan["plan"]))
-    Jellyfin().refresh()
+    _log("reclaim_space", target_gb=plan["target_gb"], removed=len(plan["plan"]), result=log)
     return "Reclaimed:\n" + "\n".join("  " + l for l in log) + \
            f"\nNow {disk.free_gb():.1f} GB free."
 
@@ -584,26 +582,17 @@ def jellyfin_scan(path: str | None = None) -> str:
 
 @beta_tool
 def remove(title: str, kind: str, delete_files: bool = True) -> str:
-    """Remove a movie or show from the library (and its files) via Radarr/Sonarr.
+    """Remove a movie or show from the library: its files, its Radarr/Sonarr entry, and
+    its traces in Jellyfin. Takes up to a minute or two: it waits for Jellyfin to drop it.
 
     Args:
-        title: exact library title.
+        title: library title; "Title (Year)" if several share a name.
         kind: "movie" or "show".
         delete_files: also delete media files (default True).
     """
-    if kind == "movie":
-        m = next((x for x in Radarr().list() if x["title"].lower() == title.lower()), None)
-        if not m:
-            return f"no movie titled {title!r} in Radarr."
-        Radarr().delete(m["id"], delete_files)
-    else:
-        sh = next((x for x in Sonarr().list() if x["title"].lower() == title.lower()), None)
-        if not sh:
-            return f"no show titled {title!r} in Sonarr."
-        Sonarr().delete(sh["id"], delete_files)
-    _log("remove", title=title, kind=kind, delete_files=delete_files)
-    Jellyfin().refresh()
-    return f"Removed {title} ({'files deleted' if delete_files else 'kept files'})."
+    lines = removal.run(title, kind, delete_files)
+    _log("remove", title=title, kind=kind, delete_files=delete_files, result=lines)
+    return "\n".join(lines)
 
 
 @beta_tool

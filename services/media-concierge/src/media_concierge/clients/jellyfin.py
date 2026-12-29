@@ -101,6 +101,31 @@ class Jellyfin:
         else:
             self._j("POST", "/Library/Refresh")
 
+    def scanning(self) -> bool:
+        """Whether a full library scan is running."""
+        return any(t["Key"] == "RefreshLibrary" and t["State"] != "Idle"
+                   for t in self._j("GET", "/ScheduledTasks"))
+
+    def rebuild_card(self, kind: str) -> None:
+        """Redraw the home-screen card of the "movie" or "show" libraries. Jellyfin draws
+        it once from some title's artwork and keeps it; only a missing one is drawn again.
+        Not ReplaceAllImages: on a library that re-downloads every title's artwork too.
+        A card that isn't Jellyfin's own (960x540 poster.png) was picked by hand: kept."""
+        ctype = {"movie": "movies", "show": "tvshows"}[kind]
+        views = self._j("GET", "/UserViews", params={"userId": self.admin_user_id()})
+        for v in views["Items"]:
+            if v.get("CollectionType") != ctype:
+                continue
+            card = next((i for i in self._j("GET", f"/Items/{v['Id']}/Images")
+                         if i["ImageType"] == "Primary"), None)
+            if card:
+                if not ((card.get("Width"), card.get("Height")) == (960, 540)
+                        and (card.get("Path") or "").endswith("/poster.png")):
+                    continue
+                self._j("DELETE", f"/Items/{v['Id']}/Images/Primary")
+            self._j("POST", f"/Items/{v['Id']}/Refresh",
+                    params={"metadataRefreshMode": "Default", "imageRefreshMode": "Default"})
+
 
 if __name__ == "__main__":
     j = Jellyfin()

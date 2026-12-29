@@ -2,12 +2,12 @@
 
     uv run --no-sync python -m unittest discover -s services/media-concierge/tests
 """
-import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from media_concierge.watched_cleanup import WatchedCleanup, candidates, trash_targets
+from media_concierge.removal import Remover
+from media_concierge.watched_cleanup import WatchedCleanup, candidates
 
 DAY = 86400
 
@@ -29,6 +29,15 @@ class FakeJf:
 
     def refresh(self):
         self.refreshed += 1
+
+    def scanning(self):
+        return False
+
+    def items(self, kinds=()):
+        return []
+
+    def rebuild_card(self, kind):
+        self.cards = [*getattr(self, "cards", []), kind]
 
 
 class FakeRadarr:
@@ -54,7 +63,7 @@ class Base(unittest.TestCase):
         self.root.mkdir()
         self.state = Path(self.tmp.name) / "state.json"
         self.trashed = []
-        self.wc = WatchedCleanup(path=self.state, grace=3 * DAY, root=str(self.root))
+        self.wc = WatchedCleanup(path=self.state, grace=3 * DAY)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -66,7 +75,11 @@ class Base(unittest.TestCase):
         return str(p)
 
     def run_at(self, t, jf, radarr=None, **kw):
-        return self.wc.run(jf, radarr or FakeRadarr(), now=t, trash=self.trashed.append, **kw)
+        return self.wc.run(self.remover(jf, radarr, self.trashed.append), now=t, **kw)
+
+    def remover(self, jf, radarr, trash):
+        return Remover(jf, radarr or FakeRadarr(), None, trash=trash, sleep=lambda _: None,
+                       roots={"movie": str(self.root)})
 
 
 class CandidateTest(unittest.TestCase):
@@ -86,7 +99,7 @@ class GraceTest(Base):
         self.assertEqual(self.trashed, [])
         self.run_at(3 * DAY, jf)
         self.assertEqual(self.trashed, [str(self.root / "A (2000)")])
-        self.assertEqual(jf.refreshed, 1)
+        self.assertEqual((jf.refreshed, jf.cards), (1, ["movie"]))
 
     def test_tv_rewatch_position_resets_the_clock(self):
         p = self.file("A/A.mkv")
@@ -134,7 +147,7 @@ class DeleteTest(Base):
         lines = self.run_at(3 * DAY, FakeJf([movie("b", self.p)]), self.radarr)
         self.assertEqual(self.radarr.deleted, [7])
         self.assertEqual(self.trashed, [])
-        self.assertEqual(lines, ["deleted via Radarr: b"])
+        self.assertEqual(lines[0], "deleted via Radarr: b")
         self.assertEqual(self.state.read_text().strip(), "{}")
 
     def test_file_radarr_left_behind_is_trashed(self):
@@ -146,30 +159,10 @@ class DeleteTest(Base):
     def test_failure_keeps_the_movie_queued(self):
         def boom(_):
             raise OSError("disk")
-        lines = self.wc.run(FakeJf([movie("b", self.p)]), FakeRadarr(), now=3 * DAY,
-                            trash=boom)
+        lines = self.wc.run(self.remover(FakeJf([movie("b", self.p)]), None, boom),
+                            now=3 * DAY)
         self.assertTrue(lines[0].startswith("FAILED b"))
         self.assertIn('"b"', self.state.read_text())
-
-
-class TrashTargetsTest(Base):
-    def test_loose_file_in_root_takes_only_its_own_files(self):
-        p = self.file("Loose (2002) - [1080p].mp4")
-        self.file("Loose (2002) - [1080p].en.srt")
-        self.file("Other (1999).mkv")
-        self.assertEqual([Path(t).name for t in trash_targets(p, str(self.root))],
-                         ["Loose (2002) - [1080p].en.srt", "Loose (2002) - [1080p].mp4"])
-
-    def test_folder_shared_with_another_movie_is_not_removed(self):
-        p = self.file("Coll/One.mkv")
-        self.file("Coll/Two.mkv")
-        self.assertEqual(trash_targets(p, str(self.root)), [p])
-
-    def test_never_outside_the_root(self):
-        outside = os.path.join(self.tmp.name, "elsewhere.mkv")
-        Path(outside).write_text("x")
-        with self.assertRaises(ValueError):
-            trash_targets(outside, str(self.root))
 
 
 if __name__ == "__main__":

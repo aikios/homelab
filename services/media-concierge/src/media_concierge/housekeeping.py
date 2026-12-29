@@ -12,7 +12,7 @@ hardlink), but the arrs' free-space check counts the full file size anyway.
   download that has sat completed-but-not-imported for GRACE_SECS, with the arr's
   own reason and the free space.
 * `main` (media-concierge-trash.timer, every 6 h) — re-applies the settings, deletes
-  watched movies past their grace period (`watched_cleanup`), empties the trash, nudges the arrs to retry pending imports, and DMs when free space is
+  watched movies past their grace period (`removal.run`), empties the trash, nudges the arrs to retry pending imports, and DMs when free space is
   below the floor, listing download leftovers no torrent owns (never deletes them:
   some are manual imports still waiting).
 """
@@ -154,10 +154,8 @@ def orphan_downloads(torrents: list[dict], downloads: str | None = None,
 
 def _watched_cleanup() -> list[str]:
     """Watched movies past their grace period (before the trash is emptied)."""
-    from .clients.arr import Radarr as _Radarr
-    from .clients.jellyfin import Jellyfin
-    from .watched_cleanup import WatchedCleanup
-    return WatchedCleanup().run(Jellyfin(), _Radarr())
+    from . import removal
+    return removal.run()
 
 
 def _subs_compat() -> list[str]:

@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .clients.arr import Radarr, Sonarr
 from .clients.jellyfin import Jellyfin
 from .config import CFG
+from .removal import Remover
 
 GB = 1024 ** 3
 
@@ -22,6 +21,7 @@ class TitleSize:
     bytes: int
     played: bool
     added_ts: float
+    item_id: str
 
 
 def _du(path: str) -> int:
@@ -76,7 +76,7 @@ def inventory_sizes() -> list[TitleSize]:
         except Exception:
             pass
         out.append(TitleSize(kind, it["Name"], it.get("ProductionYear"), path,
-                             _du(path), is_played, added_ts))
+                             _du(path), is_played, added_ts, it["Id"]))
     return out
 
 
@@ -92,7 +92,7 @@ def reclaim_plan(target_gb: float | None = None) -> dict:
     for t in items:
         if freed >= need:
             break
-        plan.append({"kind": t.kind, "title": t.title, "year": t.year,
+        plan.append({"id": t.item_id, "kind": t.kind, "title": t.title, "year": t.year,
                      "gb": round(t.bytes / GB, 2), "played": t.played, "path": t.path})
         freed += t.bytes / GB
     return {"free_gb": round(cur, 1), "target_gb": target, "need_gb": round(need, 1),
@@ -101,31 +101,11 @@ def reclaim_plan(target_gb: float | None = None) -> dict:
 
 
 def execute_reclaim(titles: list[dict]) -> list[str]:
-    """Delete the given titles via Radarr/Sonarr (which trash files). Returns log lines."""
-    r, s = Radarr(), Sonarr()
-    rmap = {(m["title"], m.get("year")): m["id"] for m in r.list()}
-    smap = {sr["title"]: sr["id"] for sr in s.list()}
-    log = []
-    for t in titles:
-        try:
-            if t["kind"] == "movie":
-                mid = rmap.get((t["title"], t.get("year")))
-                if mid:
-                    r.delete(mid, delete_files=True)
-                    log.append(f"deleted movie: {t['title']} ({t.get('year')})")
-                else:
-                    _trash(t["path"]); log.append(f"trashed orphan movie path: {t['path']}")
-            else:
-                sid = smap.get(t["title"])
-                if sid:
-                    s.delete(sid, delete_files=True)
-                    log.append(f"deleted show: {t['title']}")
-                else:
-                    _trash(t["path"]); log.append(f"trashed orphan show path: {t['path']}")
-        except Exception as e:  # noqa: BLE001
-            log.append(f"FAILED {t['title']}: {e}")
-    return log
-
-
-def _trash(path: str) -> None:
-    subprocess.run(["trash", path], check=False)
+    """Remove the planned titles (`removal.Remover`). Returns log lines."""
+    rm = Remover.live()
+    entries = {kind: rm.arrs[kind].list() for kind in {t["kind"] for t in titles}}
+    results, notes = rm.remove([
+        rm.target(t["kind"], {"Id": t["id"], "Name": t["title"], "Path": t["path"],
+                              "ProductionYear": t["year"]}, entries[t["kind"]])
+        for t in titles])
+    return [r.line for r in results] + notes

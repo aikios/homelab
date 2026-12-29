@@ -110,12 +110,23 @@ looked that way for `MEDIA_CONCIERGE_WATCHED_GRACE_DAYS` (3). The clock is ours
 directly and never sets LastPlayedDate, and it marks Played at 90% while still playing
 without reporting a session. A rewatch on it only shows as a resume position, which
 drops the movie from the candidates and restarts its clock. Unmark or favorite to keep.
-Radarr's movies (Radarr folder == the file's folder) are deleted through Radarr with
-the entry (no import exclusion; Radarr has no recycle bin, so this is permanent);
-others under the movies root are trashed (own folder, or file + same-stem sidecars if
-loose in the root). Nothing outside the root. No DMs (owner's choice); lines go to the
-timer's journal. Shows are not touched. By hand:
-`uv run --no-sync python -m media_concierge.watched_cleanup [--dry-run]`.
+Shows are not touched. No DMs (owner's choice); lines go to the timer's journal. The
+deleting itself is `removal.py`, below.
+
+## Removing titles (2026-12-28)
+`removal.py` is the only code that takes titles out of the library. Housekeeping calls
+`removal.run()` (default: watched movies past their grace period), the bot's `remove` tool
+calls `removal.run(title, kind)`, and `reclaim_space` hands its plan to `Remover.remove`.
+- Titles an arr manages (arr folder == the title's folder) are deleted through it with the
+  entry (no import exclusion; the arrs have no recycle bin, so this is permanent). Others
+  are trashed: a show's folder; a movie's own folder, or file + same-stem sidecars if loose
+  in the root. Nothing outside the movies/shows roots is trashed.
+- The arrs answer before they delete, so it waits for the folder to go before scanning. A
+  scan in the same second kept a removed show in Jellyfin for 9 h (2026-12-27).
+- After the scan it checks that Jellyfin dropped the title, and scans once more if not.
+- Then it rebuilds the library's home-screen card, which Jellyfin draws from one title's
+  artwork and never redraws. Hand-picked cards are left alone.
+By hand: `uv run --no-sync python -m media_concierge.removal [--dry-run] [TITLE --kind movie|show]`.
 
 ## External APIs / auth
 
@@ -283,9 +294,9 @@ Mutate (all logged to `logs/actions.jsonl`):
 - `attach_subs(item, lang=en, mode=soft|burn)` — fetch if absent (subliminal), then
   sidecar (instant) or burn (ffmpeg bg job).
 - `reclaim_space(target_gb=MEDIA_CONCIERGE_MIN_FREE_GB, dry_run=True)` — rank watched → oldest-added;
-  delete via Radarr/Sonarr (trashes files) + trash-cli for orphans.
+  delete through `removal.py`.
 - `jellyfin_scan(path=None)` — targeted or full library refresh.
-- `remove(title, kind, delete_files=True)` — unmonitor + delete via arr.
+- `remove(title, kind, delete_files=True)` — delete through `removal.py`.
 - `job_status(job_id=None)` — list tracked long jobs (downloads, burns).
 - `run_shell(cmd, why)` — arbitrary shell on the host as the deploy user (passwordless
   sudo available). Logged with the stated reason. Covers anything the typed tools
