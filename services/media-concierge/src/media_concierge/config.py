@@ -12,6 +12,7 @@ duplicated — the shared file is the single source of truth for the shared cred
 from __future__ import annotations
 
 import os
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,6 +67,10 @@ class Config:
     media_movies: str
     media_shows: str
     media_downloads: str
+    server_name: str
+    second_name: str      # optional second server, mounted here (storage.py)
+    second_movies: str
+    second_shows: str
     min_free_gb: int
     state_dir: Path
     log_dir: Path
@@ -118,6 +123,10 @@ def load() -> Config:
         media_movies=_get("MEDIA_CONCIERGE_MOVIES_DIR", "/media/JellyFin-Movies"),
         media_shows=_get("MEDIA_CONCIERGE_SHOWS_DIR", "/media/JellyFin-Shows"),
         media_downloads=_get("MEDIA_CONCIERGE_DOWNLOADS_DIR", "/media/downloads"),
+        server_name=_get("MEDIA_CONCIERGE_SERVER_NAME", "") or socket.gethostname(),
+        second_name=_get("MEDIA_CONCIERGE_SECOND_NAME", ""),
+        second_movies=_get("MEDIA_CONCIERGE_SECOND_MOVIES_DIR", ""),
+        second_shows=_get("MEDIA_CONCIERGE_SECOND_SHOWS_DIR", ""),
         min_free_gb=int(_get("MEDIA_CONCIERGE_MIN_FREE_GB", "8")),
         state_dir=state_dir,
         log_dir=log_dir,

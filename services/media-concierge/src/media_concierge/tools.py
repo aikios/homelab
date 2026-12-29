@@ -12,13 +12,25 @@ import re
 import subprocess
 import time
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import unquote_plus
 
 import httpx
 from anthropic import beta_tool
 
-from . import costmeter, ctx, disk, indexer_search, intake, jobs, organize, removal, trash
+from . import (
+    costmeter,
+    ctx,
+    disk,
+    indexer_search,
+    intake,
+    jobs,
+    organize,
+    removal,
+    storage,
+    trash,
+)
 from .clients.arr import Radarr, Sonarr
 from .clients.jellyfin import Jellyfin
 from .clients.qbit import Qbit
@@ -32,6 +44,11 @@ def _log(tool: str, **kw) -> None:
     _ACTIONS.open("a").write(json.dumps({"ts": time.time(), "tool": tool, **kw}) + "\n")
 
 
+def _on(server: str) -> str:
+    """" · server" for titles that aren't on this host."""
+    return f" · {server}" if server and server != CFG.server_name else ""
+
+
 def _fmt_bytes(n: float) -> str:
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if n < 1024:
@@ -41,6 +58,15 @@ def _fmt_bytes(n: float) -> str:
 
 
 # ─────────────────────────────  READ  ─────────────────────────────
+
+def _disk_lines() -> list[str]:
+    out = []
+    for loc in storage.locations():
+        d = disk.df(loc)
+        out.append(f"  {loc.name}: " + (f"{d['free_gb']} GB free of {d['total_gb']} GB "
+                                        f"({d['pct_used']}% used)" if d else "offline"))
+    return out
+
 
 @beta_tool
 def library_report(kind: str = "all", detail: str = "summary") -> str:
@@ -53,17 +79,15 @@ def library_report(kind: str = "all", detail: str = "summary") -> str:
     jf = Jellyfin()
     kinds = {"movies": ("Movie",), "shows": ("Series",)}.get(kind, ("Movie", "Series"))
     items = jf.items(kinds)
-    d = disk.df()
-    lines = [f"Library: {len(items)} titles  |  disk {d['free_gb']} GB free of "
-             f"{d['total_gb']} GB ({d['pct_used']}% used)"]
+    lines = [f"Library: {len(items)} titles", *_disk_lines()]
     if detail == "full":
         sizes = {t.path: t for t in disk.inventory_sizes()}
         for it in items:
             ts = sizes.get(it.get("Path", ""))
-            sz = _fmt_bytes(ts.bytes) if ts else "?"
+            sz = _fmt_bytes(ts.bytes) if ts and ts.bytes else "?"
             pl = " ✓watched" if ts and ts.played else ""
             lines.append(f"  [{it['Type'][:5]}] {it['Name']} ({it.get('ProductionYear','?')}) "
-                         f"— {sz}{pl}")
+                         f"— {sz}{pl}{_on(ts.server) if ts else ''}")
     else:
         mv = sum(1 for it in items if it["Type"] == "Movie")
         sh = sum(1 for it in items if it["Type"] == "Series")
@@ -95,15 +119,14 @@ def queue_status() -> str:
 
 @beta_tool
 def disk_report() -> str:
-    """Free space plus the largest titles and a reclaim plan to the safety floor."""
+    """Free space per server plus the largest titles and a reclaim plan to the safety floor
+    (this host's disk; `reclaim_space` takes a server)."""
     plan = disk.reclaim_plan()
-    d = disk.df()
     big = sorted(disk.inventory_sizes(), key=lambda t: -t.bytes)[:8]
-    out = [f"{d['free_gb']} GB free / {d['total_gb']} GB ({d['pct_used']}% used). "
-           f"Floor is {CFG.min_free_gb} GB."]
+    out = [*_disk_lines(), f"Floor is {CFG.min_free_gb} GB."]
     out.append("Biggest titles:")
     for t in big:
-        out.append(f"  {_fmt_bytes(t.bytes):>9}  {t.title} ({t.year})"
+        out.append(f"  {_fmt_bytes(t.bytes):>9}  {t.title} ({t.year}){_on(t.server)}"
                    f"{'  ✓watched' if t.played else ''}")
     if not plan["enough"]:
         out.append(f"⚠️ below floor. To free {plan['need_gb']} GB I'd remove:")
@@ -139,7 +162,12 @@ def find(query: str, kind: str = "auto") -> str:
     return "\n".join(out) or f"nothing found for {query!r}"
 
 
+_release_sizes: dict[str, int] = {}  # guid -> bytes, from the searches so far (for `grab`)
+
+
 def _release_line(r: dict) -> str:
+    if r.get("guid") and r.get("size"):
+        _release_sizes[r["guid"]] = r["size"]
     q = (r.get("quality") or {}).get("quality") or {}
     langs = ",".join(l.get("name", "?") for l in r.get("languages", [])) or "?"
     seeders = r.get("seeders", "?")
@@ -278,7 +306,8 @@ def _prowlarr_fetch(url: str) -> httpx.Response:
 
 @beta_tool
 def grab_indexer_result(result_id: str, kind: str = "auto", title_hint: str | None = None,
-                        subs_lang: str = "en", subs_mode: str = "soft") -> str:
+                        subs_lang: str = "en", subs_mode: str = "soft",
+                        server: str = "") -> str:
     """Download a `search_indexers` / `search_releases` free-text result (id like i3)
     and FULL-import it, exactly like `add_magnet` (download -> identify -> file ->
     styled subs -> scan). THE GRAB GATE APPLIES: only after he confirmed this release.
@@ -289,6 +318,8 @@ def grab_indexer_result(result_id: str, kind: str = "auto", title_hint: str | No
         title_hint: override the parsed title only if the release name is junk. For a
             movie always include the year: "Title (Year)", plus "tmdb:ID" if known.
         subs_lang / subs_mode: as for add_magnet.
+        server: which server to keep it on, only if he names one ("put it on X"); empty =
+            automatic (this host unless space is short, then the second server).
     """
     r = indexer_search.recall(result_id)
     if not r:
@@ -303,11 +334,12 @@ def grab_indexer_result(result_id: str, kind: str = "auto", title_hint: str | No
         return _start_manual(lambda q, tag: q.add_url(src, category=MANUAL_CATEGORY,
                                                      save_path=CFG.media_downloads, tags=tag),
                              label, ih, kind, title_hint, subs_lang, subs_mode, source="indexer",
-                             release=r.get("title") or "")
+                             release=r.get("title") or "", server=server, size=r.get("size") or 0)
     return _start_manual(lambda q, tag: q.add_file(src, category=MANUAL_CATEGORY,
                                                   save_path=CFG.media_downloads, tags=tag),
                          label, (r.get("infoHash") or "").lower() or None, kind, title_hint,
-                         subs_lang, subs_mode, source="indexer", release=r.get("title") or "")
+                         subs_lang, subs_mode, source="indexer", release=r.get("title") or "",
+                         server=server, size=r.get("size") or 0)
 
 
 # ─────────────────────────────  MUTATE  ─────────────────────────────
@@ -337,7 +369,7 @@ def _magnet_info(magnet: str) -> tuple[str | None, str | None]:
 
 @beta_tool
 def add_magnet(magnet: str, title_hint: str | None = None, kind: str = "auto",
-               subs_lang: str = "en", subs_mode: str = "soft") -> str:
+               subs_lang: str = "en", subs_mode: str = "soft", server: str = "") -> str:
     """Download a magnet link (or http[s] .torrent URL) the owner found himself (e.g. on
     1337x, when the indexer search can't find it) and FULL-import it into the library:
     download -> identify from the torrent title -> file as Title (Year) / Season NN with
@@ -353,6 +385,8 @@ def add_magnet(magnet: str, title_hint: str | None = None, kind: str = "auto",
         kind: "movie", "show", or "auto" (infer from the torrent title).
         subs_lang: ISO language for the styled subtitle track (default en).
         subs_mode: "soft" (sidecar, default) or "burn".
+        server: which server to keep it on, only if he names one ("put it on X"); empty =
+            automatic (this host unless space is short, then the second server).
     """
     magnet = magnet.strip()
     is_url = magnet.lower().startswith(("http://", "https://"))
@@ -365,11 +399,17 @@ def add_magnet(magnet: str, title_hint: str | None = None, kind: str = "auto",
     return _start_manual(lambda q, tag: q.add_url(magnet, category=MANUAL_CATEGORY,
                                                  save_path=CFG.media_downloads, tags=tag),
                          label, ih, kind, title_hint, subs_lang, subs_mode, source="magnet",
-                         release=dn or "")
+                         release=dn or "", server=server)
+
+
+def _pending(q: Qbit) -> float:
+    """Bytes the running downloads still have to write to this host."""
+    return sum(t.get("amount_left") or 0 for t in q.torrents())
 
 
 def _start_manual(add, label: str, ih: str | None, kind: str, title_hint: str | None,
-                  subs_lang: str, subs_mode: str, source: str, release: str = "") -> str:
+                  subs_lang: str, subs_mode: str, source: str, release: str = "",
+                  server: str = "", size: float = 0) -> str:
     """Hand a torrent to qBittorrent under a job tag; the poller then downloads,
     identifies, files it into the library, adds subs and scans (the "magnet" job)."""
     if kind == "movie" and (title_hint or release):
@@ -379,21 +419,48 @@ def _start_manual(add, label: str, ih: str | None, kind: str, title_hint: str | 
             return organize.ambiguous_message(ident) + " Ask him; nothing was downloaded."
         if ident.tmdb_id:  # the import must land on the same film
             title_hint = f"{ident.title} ({ident.year}) tmdb:{ident.tmdb_id}"
-    tag = "mb-" + uuid.uuid4().hex[:8]
     q = Qbit()
+    try:  # say so now, not after the download; the import picks the server again
+        pending = _pending(q)
+        storage.check_download(size, pending)
+        storage.choose("movie" if kind == "movie" else "show", size, server or None,
+                       pending=pending)
+    except storage.StorageError as e:
+        return f"{e}. Nothing was downloaded."
+    tag = "mb-" + uuid.uuid4().hex[:8]
     q.add_category(MANUAL_CATEGORY, CFG.media_downloads)
     add(q, tag)
     j = jobs.create("magnet", label, ctx.channel_id(), tag=tag, infohash=ih,
                     media_kind=kind, title_hint=title_hint, subs_lang=subs_lang,
-                    subs_mode=subs_mode)
+                    subs_mode=subs_mode, server=server)
     _log("add_magnet", infohash=ih, tag=tag, label=label, kind=kind, job=j.id, source=source)
     return (f"Added **{label}** -> qBittorrent (job {j.id}). I'll download it, file it "
             f"into the library with {subs_lang} subs, and post here when it's in Jellyfin.")
 
 
+def _pick_root(app: Radarr | Sonarr, kind: str, item: dict, size: float,
+               server: str, pending: float = 0) -> storage.Location:
+    """Choose the server for a title about to be grabbed and point the arr at it. A title
+    that has files, or has some on the way, stays where it is."""
+    storage.check_download(size, pending)
+    here = storage.location_of(item["path"])
+    ref = "movieId" if kind == "movie" else "seriesId"
+    settled = (item.get("hasFile") or (item.get("statistics") or {}).get("sizeOnDisk")
+               or any(q.get(ref) == item["id"] for q in app.queue()))
+    if settled and here:
+        if server and storage.by_name(server) != here:
+            raise storage.StorageError(f"{item['title']} already has files on {here.name}; "
+                                       f"move it in Radarr/Sonarr first")
+        server = here.name
+    loc = storage.choose(kind, size, server or None, pending=pending)
+    if loc != here:
+        app.set_root(item, loc.root(kind))
+    return loc
+
+
 @beta_tool
 def grab(kind: str, guid: str, indexer_id: int, target_title: str,
-         subs_lang: str = "en", subs_mode: str = "soft") -> str:
+         subs_lang: str = "en", subs_mode: str = "soft", server: str = "") -> str:
     """Download a specific release the user just confirmed. Sends it to qBittorrent via
     Radarr/Sonarr, which will import + rename into the library on completion.
 
@@ -406,26 +473,39 @@ def grab(kind: str, guid: str, indexer_id: int, target_title: str,
         target_title: canonical title, for the job label.
         subs_lang: ISO language for the subtitle track to add after import.
         subs_mode: "soft" or "burn".
+        server: which server to keep it on, only if he names one ("put it on X"); empty =
+            automatic (this host unless space is short, then the second server).
     """
     channel_id = ctx.channel_id()
     app = Radarr() if kind == "movie" else Sonarr()
+    fits = [x for x in app.list() if named(target_title, x["title"], x.get("year"))]
+    m = fits[0] if len(fits) == 1 else None
+    loc = None
+    try:
+        if m:
+            loc = _pick_root(app, kind, m, _release_sizes.get(guid, 0), server, _pending(Qbit()))
+        elif server:
+            return (f"{len(fits)} {kind}s titled {target_title!r} in Radarr/Sonarr, so I can't put "
+                    f"it on {server}. Nothing was downloaded; use the exact \"Title (Year)\".")
+    except storage.StorageError as e:
+        return f"{e}. Nothing was downloaded."
     # flip the title to monitored so import isn't rejected
-    if kind == "movie":
-        fits = [x for x in app.list() if named(target_title, x["title"], x.get("year"))]
-        if len(fits) == 1 and not fits[0]["monitored"]:
-            m = {**fits[0], "monitored": True}
-            app._j("PUT", f"/movie/{m['id']}", json=m)  # noqa: SLF001
+    if kind == "movie" and m and not m["monitored"]:
+        m["monitored"] = True
+        app._j("PUT", f"/movie/{m['id']}", json=m)  # noqa: SLF001
     app.grab_release(guid, indexer_id)
     j = jobs.create("download", target_title, channel_id, media_kind=kind, guid=guid,
                     subs_lang=subs_lang, subs_mode=subs_mode)
-    _log("grab", title=target_title, guid=guid, indexer_id=indexer_id, job=j.id)
-    return (f"Grabbed **{target_title}** → qBittorrent (job {j.id}). "
+    _log("grab", title=target_title, guid=guid, indexer_id=indexer_id, job=j.id,
+         server=loc.name if loc else "")
+    return (f"Grabbed **{target_title}** → qBittorrent (job {j.id}){_on(loc.name) if loc else ''}. "
             f"I'll post here when it's imported and subtitled.")
 
 
 @beta_tool
 def import_file(path: str, kind: str = "auto", title_hint: str | None = None,
-                confirmed: bool = False, subs_lang: str = "en", subs_mode: str = "soft") -> str:
+                confirmed: bool = False, subs_lang: str = "en", subs_mode: str = "soft",
+                server: str = "") -> str:
     """Identify a file or folder already on disk and FULL-import it into the library, like
     `add_magnet` does: Title (Year) / SxxExx layout (season packs included), styled subs,
     Jellyfin. The poller posts the final result; do not attach subs or scan yourself.
@@ -439,7 +519,14 @@ def import_file(path: str, kind: str = "auto", title_hint: str | None = None,
         title_hint: override if the filename is garbage; "Title (Year) tmdb:ID" is exact.
         confirmed: set True only after the user confirms the identification.
         subs_lang / subs_mode: as for add_magnet.
+        server: which server to keep it on, only if he names one ("put it on X"); empty =
+            automatic (this host unless space is short, then the second server).
     """
+    if server:
+        try:
+            server = storage.by_name(server).name
+        except storage.StorageError as e:
+            return f"{e}. Nothing was moved."
     ident = organize.identify(path, title_hint, kind)
     if kind == "movie" and ident.kind != "movie":
         ident.kind = "movie"
@@ -457,18 +544,12 @@ def import_file(path: str, kind: str = "auto", title_hint: str | None = None,
                    else f" · {n} videos" if n > 1 else "")
                 + (f"\n  other matches:\n{cand}" if cand else "")
                 + "\n  confirm to file it into the library.")
-    res = organize.import_download(path, kind_hint=kind, ident=ident)
     j = jobs.create("import", f"{ident.title} ({ident.year})" if ident.year else ident.title,
-                    ctx.channel_id(), files=res["imported"], subs_lang=subs_lang,
-                    subs_mode=subs_mode, head=f"✅ filed into {res['library_path']}")
-    _log("import_file", path=path, dest=res["library_path"], job=j.id)
-    note = organize.leftovers_note(res, path)
-    return (f"Filed into {res['library_path']} (job {j.id})\n  files: "
-            + ", ".join(Path(f).name for f in res["files"])
-            + (f"\n  skipped: {', '.join(res['skipped'])}" if res["skipped"] else "")
-            + (f"\n{note}" if note else "")
-            + (f"\n  cleaned {len(res['cleaned'])} junk files" if res["cleaned"] else "")
-            + "\n  I'll post here once it has subs and is in Jellyfin.")
+                    ctx.channel_id(), path=path, ident=asdict(ident), media_kind=kind,
+                    subs_lang=subs_lang, subs_mode=subs_mode, server=server)
+    _log("import_file", path=path, job=j.id, server=server)
+    return (f"Filing **{j.title}** (job {j.id}). I'll post here once it's in the library, has "
+            "subs and is in Jellyfin, or if it can't be filed.")
 
 
 @beta_tool
@@ -496,24 +577,29 @@ def attach_subs(video_path: str, lang: str = "en", mode: str = "soft") -> str:
 
 
 @beta_tool
-def reclaim_space(target_gb: float | None = None, execute: bool = False) -> str:
+def reclaim_space(target_gb: float | None = None, execute: bool = False,
+                  server: str = "") -> str:
     """Show (or run) a plan to free disk space: watched titles first, then oldest-added.
 
     Args:
         target_gb: free-space target; defaults to the safety floor.
         execute: False = just show the plan; True = actually delete them.
+        server: whose disk to free; empty = this host. Only titles on it are considered.
     """
-    plan = disk.reclaim_plan(target_gb)
+    try:
+        plan = disk.reclaim_plan(target_gb, server or None)
+    except storage.StorageError as e:
+        return str(e)
     if not execute:
         body = "\n".join(f"  − {p['title']} ({p['year']}) {p['gb']} GB"
                          f"{'  watched' if p['played'] else '  UNWATCHED'}"
                          for p in plan["plan"]) or "  (nothing to remove)"
-        return (f"free {plan['free_gb']} GB, target {plan['target_gb']} GB. Plan frees "
+        return (f"{plan['server']}: free {plan['free_gb']} GB, target {plan['target_gb']} GB. Plan frees "
                 f"~{plan['would_free_gb']} GB:\n{body}\n(call again with execute=true to do it)")
     log = disk.execute_reclaim(plan["plan"])
     _log("reclaim_space", target_gb=plan["target_gb"], removed=len(plan["plan"]), result=log)
     return "Reclaimed:\n" + "\n".join("  " + l for l in log) + \
-           f"\nNow {disk.free_gb():.1f} GB free."
+           "\nNow:\n" + "\n".join(_disk_lines())
 
 
 @beta_tool

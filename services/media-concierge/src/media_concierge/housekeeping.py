@@ -26,7 +26,7 @@ from typing import Any
 
 from homelab_core.state import JsonFile
 
-from . import disk, trash
+from . import disk, storage, trash
 from .clients.arr import Radarr, Sonarr
 from .clients.qbit import Qbit
 from .config import CFG
@@ -156,7 +156,9 @@ def _subs_compat() -> list[str]:
     from .clients.jellyfin import Jellyfin
     changed: dict[str, list[str]] = {}
     lines = []
-    for video in subs.library_videos([CFG.media_movies, CFG.media_shows]):
+    roots = [r for loc in storage.locations() if storage.free_bytes(loc) is not None
+             for r in (loc.movies, loc.shows)]
+    for video in subs.library_videos(roots):
         try:
             done = subs.ensure_compat(video)
         except Exception as e:  # noqa: BLE001 — one bad file never stops the pass
@@ -202,6 +204,11 @@ def main() -> None:
             lines.append(f"{type(arr).__name__} refresh failed: {e}")
     free = disk.free_gb()
     lines.append(f"free {before:.1f} -> {free:.1f} GB (floor {CFG.min_free_gb})")
+    for loc in storage.locations()[1:]:
+        d = disk.df(loc)
+        lines.append(f"{loc.name}: {d['free_gb']} GB free" if d else f"{loc.name}: offline")
+        if d and d["free_gb"] < CFG.min_free_gb:
+            _dm(f"💾 Low disk on {loc.name}: {d['free_gb']} GB free (floor {CFG.min_free_gb} GB).")
     print("\n".join(lines))
     if free < CFG.min_free_gb:
         try:

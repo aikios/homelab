@@ -24,7 +24,7 @@ subtitles → rescan → check → report. Plus: report what's in the library, a
 - Ubuntu 22.04, 4 vCPU, 7 GB RAM, AMD Richland APU — **no usable HW video encoder**.
 - One 109 GB disk, shared by the system, `/media/{JellyFin-Movies,JellyFin-Shows}` and
   `/media/downloads`. A second library on vega (920 GB) is mounted at `/media/vega`, on
-  demand: it can be off. The bot files everything on blacklodge.
+  demand: it can be off. See "Two servers".
 - ffmpeg/ffprobe: `/usr/lib/jellyfin-ffmpeg/{ffmpeg,ffprobe}` (full build, subtitle filters OK).
 - Docker services: prowlarr :9696, radarr :7878, sonarr :8989, qbittorrent :8080,
   jellyseerr :5055, jellyfin-mcp :8098 (read-only). Jellyfin (systemd) :8096.
@@ -72,7 +72,7 @@ for each video, ONE Jellyfin scan for all of them, and a check that Jellyfin lis
 |---|---|---|
 | `grab` (Radarr/Sonarr release) | the arr | infohash gone from the arr's queue, and its history lists the imported files |
 | `add_magnet`, `grab_indexer_result` | `organize.import_download` | the torrent (by job tag / infohash) is at 100% |
-| `import_file` (already on disk) | the tool, same function | at once: opens an "import" job |
+| `import_file` (already on disk) | same function | at once: opens an "import" job |
 | imports nobody asked us for (Jellyseerr, the arrs' UI) | the arr | `heal`, every 5 min: files under 6 h old without our styled track |
 
 - **Downloads are matched by infohash, never by title.** `grab` only knows the release's
@@ -129,9 +129,33 @@ logged "Public IP address is" since qBittorrent's `StartedAt`, it runs `docker r
 qbittorrent`, at most once per 5 min. Logs to the journal (`vpn-heal:`); no DM. Verified
 live: a tunnel drop was healed with no manual step.
 
+## Two servers (2026-12-29, with the owner)
+`storage.py` decides where a title is filed. This host is preferred; the second server
+(`MEDIA_CONCIERGE_SECOND_*`, an NFS mount; root SPEC.md) is used when a title would push
+this host under `MEDIA_CONCIERGE_MIN_FREE_GB`, or when the owner names it (`server` on
+`grab`, `grab_indexer_result`, `add_magnet`, `import_file`). Unset, everything stays here.
+- `grab` picks the server from the release size and repoints the Radarr/Sonarr entry
+  before grabbing. Everything else picks it when the file is filed.
+- What running downloads still have to write counts as used, or three grabs in a row would
+  each "fit".
+- A title that has files, or a download on the way, stays on its server: episodes follow
+  their show even if he names the other one. A movie on either counts as already there.
+- Downloads always land on this host first and must fit with 2 GB to spare (system disk).
+  Torrents are removed once imported, so filing on the second server does free this one.
+- Copies to the other disk use a `.partial` name, and the originals go only when the whole
+  import is through: a season pack cut short by a restart is picked up again whole. At
+  ~47 MB/s that takes minutes, so `import_file` leaves the filing to the poller too.
+- **Second server off:** a check takes at most 12 s (`storage.usage`), never a hang. An
+  import that needs it waits: the job says so once and goes on when it is back. A grab for
+  it is refused, and so is removing a title on it (the arr would drop its entry, and the
+  files would return to Jellyfin with the server).
+- Reclaiming space only considers titles on the disk being freed. Watched-movie cleanup
+  only touches this host. Favorites are never picked by either.
+- Tests: `tests/test_storage.py`, `WaitingTest` in `tests/test_intake.py`.
+
 ## Watched-movie cleanup (2026-12-12)
 `watched_cleanup.py`, run by the 6-hourly housekeeping pass (`media-concierge-trash.timer`)
-before the trash is emptied. A movie the admin user has Played, not favorited, with no
+before the trash is emptied. A movie on this host that the admin user has Played, not favorited, with no
 resume position and not in any Jellyfin session's NowPlaying, is deleted once it has
 looked that way for `MEDIA_CONCIERGE_WATCHED_GRACE_DAYS` (3). The clock is ours
 (`state/watched_cleanup.json`, `first_seen` per item id): the TV client writes UserData

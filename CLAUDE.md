@@ -31,6 +31,7 @@ before starting the next.
 |---|---|
 | Titles leaving the library (bot, housekeeping, reclaim) | `media_concierge/removal.py` |
 | Titles entering it (grab, magnet, file on disk, self-heal): subs, scan, check | `media_concierge/intake.py` |
+| Which server a title is on or goes to; is that server up | `media_concierge/storage.py` |
 | "Is this the same title?" | `media_concierge/titles.py`; tell downloads apart by infohash |
 | Scan Jellyfin and wait for the result | `media_concierge/clients/jellyfin.py` `scan_until` |
 | Trash (put, empty) | `media_concierge/trash.py` |

@@ -8,8 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
+from media_concierge import storage
 from media_concierge.removal import Remover, run, trash_targets
+from media_concierge.storage import Location
 
 
 class FakeArr:
@@ -59,6 +62,7 @@ class Base(unittest.TestCase):
         self.root.mkdir()
         self.shows.mkdir()
         self.radarr, self.sonarr, self.trashed = FakeArr(), FakeArr(), []
+        self.more: list[Location] = []
 
     def file(self, rel, root=None):
         p = (root or self.root) / rel
@@ -75,7 +79,7 @@ class Base(unittest.TestCase):
             self.sonarr.tick()
             self.radarr.tick()
         return Remover(jf, self.radarr, self.sonarr, trash=self.trash, sleep=sleep,
-                       roots={"movie": str(self.root), "show": str(self.shows)})
+                       locs=[Location("main", str(self.root), str(self.shows)), *self.more])
 
     def show(self, name="Mega-Jail", folder="Mega Jail", arr_title="Mega Jail"):
         self.file(f"{folder}/Season 01/e1.mkv", self.shows)
@@ -144,6 +148,29 @@ class RunTest(Base):
         run("Mega Jail", "show", delete_files=False, remover=self.remover(jf))
         self.assertEqual((self.sonarr.deleted, self.trashed, jf.scans), ([(5, False)], [], 0))
         self.assertTrue((self.shows / "Mega Jail").exists())
+
+
+class SecondServerTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.big = Path(self.tmp.name) / "big"
+        (self.big / "movies").mkdir(parents=True)
+        self.more = [Location("big", str(self.big / "movies"), str(self.big / "shows"))]
+        self.file("Mega Jail/Season 01/e1.mkv", self.big / "shows")
+        path = str(self.big / "shows" / "Mega Jail")
+        self.item = {"Id": "s", "Name": "Mega Jail", "Type": "Series", "Path": path}
+
+    def test_unmanaged_title_there_is_trashed(self):
+        run("Mega Jail", "show", remover=self.remover(FakeJf([self.item])))
+        self.assertEqual(self.trashed, [self.item["Path"]])
+
+    def test_refused_while_it_is_off(self):
+        self.sonarr.entries.append({"id": 5, "title": "Mega Jail", "path": self.item["Path"]})
+        jf = FakeJf([self.item])
+        with mock.patch.object(storage, "free_bytes", lambda loc: None if loc.name == "big" else 1):
+            lines = run("Mega Jail", "show", remover=self.remover(jf))
+        self.assertEqual(lines, ["FAILED Mega Jail: it is on big, which is offline"])
+        self.assertEqual((self.sonarr.deleted, self.trashed, jf.scans), ([], [], 0))
 
 
 class TrashTargetsTest(Base):

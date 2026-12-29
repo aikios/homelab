@@ -21,6 +21,7 @@ class ArrError(RuntimeError):
 
 class _Arr:
     api = "v3"
+    resource = ""
 
     def __init__(self, base: str, key: str):
         self._c = httpx.Client(
@@ -46,8 +47,15 @@ class _Arr:
         raise ArrError(f"no quality profile named {name!r}")
 
     def root_folder(self) -> str:
-        rf = self._j("GET", "/rootfolder")
-        return rf[0]["path"]
+        """This host's root folder (a second server's is chosen per title: set_root)."""
+        paths = [r["path"].rstrip("/") for r in self._j("GET", "/rootfolder")]
+        return next((p for p in paths if p in (CFG.media_movies, CFG.media_shows)), paths[0])
+
+    def set_root(self, item: dict, root: str) -> None:
+        """Point a title that has no files yet at another root folder (updates `item`)."""
+        item["path"] = f"{root}/{item['path'].rstrip('/').rsplit('/', 1)[-1]}"
+        item["rootFolderPath"] = root
+        self._j("PUT", f"/{self.resource}/{item['id']}", params={"moveFiles": False}, json=item)
 
     def queue(self) -> list[dict]:
         q = self._j("GET", "/queue", params={"pageSize": 200, "includeMovie": True,
@@ -78,6 +86,8 @@ class _Arr:
 
 
 class Radarr(_Arr):
+    resource = "movie"
+
     def __init__(self):
         super().__init__(CFG.radarr_url, CFG.radarr_key)
 
@@ -120,6 +130,8 @@ class Radarr(_Arr):
 
 
 class Sonarr(_Arr):
+    resource = "series"
+
     def __init__(self):
         super().__init__(CFG.sonarr_url, CFG.sonarr_key)
 

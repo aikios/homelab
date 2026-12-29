@@ -3,12 +3,13 @@ styled subtitles, one Jellyfin scan, and a check that Jellyfin lists it.
 
 * Radarr/Sonarr grab (`grab`):          the arr imports it; its history says which files
 * magnet / .torrent / free-text result: `organize.import_download` files it
-* a file already on disk (`import_file`): the tool files it, then opens an "import" job
+* a file already on disk (`import_file`): the same, once he confirmed what it is
 * anything else the arrs imported:      `heal`, which finds files that have no styled subs
 
 The first three are jobs (`jobs.py`), worked by `tick` in the bot's poller. A job is
 "downloading" until its library files are known, then those are saved in the job, so a
-restart resumes at the subtitle step instead of importing again.
+restart resumes at the subtitle step instead of importing again. When the server a title
+belongs on is off (storage.py), its job says so once and waits for it.
 
 A download is recognised by its infohash, never by its title: "Louis Theroux: Miami Mega
 Jail" is not in "Louis.Theroux.Miami.Mega.Jail.S01E01...", and a job matched that way was
@@ -28,7 +29,7 @@ from typing import Any
 
 from homelab_core.state import JsonFile
 
-from . import jobs, organize, subs
+from . import jobs, organize, storage, subs
 from .clients.arr import Radarr, Sonarr
 from .clients.jellyfin import Jellyfin, scan_until
 from .clients.qbit import Qbit
@@ -157,7 +158,7 @@ def deliver(files: list[str], lang: str = "en", mode: str = "soft", channel_id: 
 def tick(notify: Notify, torrents: list[dict] | None = None) -> None:
     """Move every open job along. A service that is down just means "try again next time"."""
     work = [j for j in jobs.open_jobs() if j.kind != "burn"]
-    if torrents is None and any("files" not in j.detail for j in work):
+    if torrents is None and any("files" not in j.detail and j.kind != "import" for j in work):
         try:
             torrents = Qbit().torrents()
         except Exception as e:  # noqa: BLE001
@@ -174,12 +175,30 @@ def tick(notify: Notify, torrents: list[dict] | None = None) -> None:
 
 
 def _step(j: jobs.Job, torrents: list[dict] | None, notify: Notify) -> None:
+    try:
+        _work(j, torrents, notify)
+    except _Waiting as e:
+        if j.detail.get("waiting_for") != e.server:
+            jobs.update(j.id, waiting_for=e.server, last_report=str(e))
+            notify(j.channel_id, f"⏸️ {j.title}: {e}. I'll go on when it's back.")
+
+
+def _work(j: jobs.Job, torrents: list[dict] | None, notify: Notify) -> None:
+    waiting = j.detail.get("waiting_for")
+    if waiting:
+        if storage.free_bytes(storage.by_name(waiting)) is None:
+            return
+        jobs.update(j.id, waiting_for=None)
+        j.detail["waiting_for"] = None
     files, head = j.detail.get("files"), j.detail.get("head", "")
     if files is None:
-        if torrents is None:
-            return
         try:
-            found = (_from_magnet if j.kind == "magnet" else _from_arr)(j, torrents)
+            if j.kind == "import":
+                found = _file(j, j.detail["path"])
+            elif torrents is None:
+                return
+            else:
+                found = (_from_magnet if j.kind == "magnet" else _from_arr)(j, torrents)
         except _Failed as e:
             jobs.update(j.id, state="error", last_report=str(e))
             notify(j.channel_id, f"⚠️ {j.title}: {e}")
@@ -188,6 +207,9 @@ def _step(j: jobs.Job, torrents: list[dict] | None, notify: Notify) -> None:
             return
         files, head = found
         jobs.update(j.id, files=files, head=head, last_report="imported, adding subtitles")
+    off = storage.offline(files)
+    if off:
+        raise _Waiting(off.name, f"imported, but {off.name} went offline before I could add subs")
     done, problem = deliver(files, j.detail.get("subs_lang", "en"),
                              j.detail.get("subs_mode", "soft"), j.channel_id)
     _mark_seen(files)   # his choice of subtitles stands: `heal` would add English ones
@@ -200,6 +222,14 @@ def _step(j: jobs.Job, torrents: list[dict] | None, notify: Notify) -> None:
 
 class _Failed(Exception):
     """The job can't go on; the message is for the owner."""
+
+
+class _Waiting(Exception):
+    """The job goes on when this server is back."""
+
+    def __init__(self, server: str, message: str):
+        super().__init__(message)
+        self.server = server
 
 
 def _downloading(j: jobs.Job, t: dict) -> bool:
@@ -264,15 +294,29 @@ def _from_magnet(j: jobs.Job, torrents: list[dict]) -> tuple[list[str], str] | N
     if _downloading(j, t):
         return None
     content = t.get("content_path") or t.get("save_path") or ""
-    try:
-        res = organize.import_download(content, title_hint=j.detail.get("title_hint"),
-                                       kind_hint=j.detail.get("media_kind", "auto"))
-    except Exception as e:
-        raise _Failed(f"import failed: {e} (files left at {content})") from e
+    found = _file(j, content)
     try:
         Qbit().delete([t["hash"]], delete_files=False)   # files already moved out
     except Exception as e:  # noqa: BLE001
         print(f"intake: couldn't drop torrent {j.title}: {e}", flush=True)
+    return found
+
+
+def _file(j: jobs.Job, content: str) -> tuple[list[str], str]:
+    """Move a download, or a file he pointed at, into the library."""
+    known = j.detail.get("ident")
+    try:
+        res = organize.import_download(content, title_hint=j.detail.get("title_hint"),
+                                       kind_hint=j.detail.get("media_kind", "auto"),
+                                       ident=organize.Identity(**known) if known else None,
+                                       server=j.detail.get("server") or None)
+    except storage.Offline as e:
+        raise _Waiting(e.server, f"not filed yet: {e}") from e
+    except Exception as e:
+        off = next((x for x in storage.locations() if storage.free_bytes(x) is None), None)
+        if off and isinstance(e, OSError) and not isinstance(e, FileExistsError):
+            raise _Waiting(off.name, f"{off.name} went offline while I was filing it") from e
+        raise _Failed(f"import failed: {e} (files left at {content})") from e
     head = [f"✅ **{j.title}** imported → {res['library_path']} ({res['count']} file(s))"]
     if res["skipped"]:
         head.append("  skipped (couldn't place): " + ", ".join(res["skipped"]))
@@ -333,6 +377,9 @@ def heal(notify: Notify) -> None:
     if todo:
         claimed = _claimed()
         todo = [(t, p) for t, p in todo if p not in claimed]
+    off = storage.offline([p for _, p in todo])
+    if off:     # its files can wait
+        todo = [(t, p) for t, p in todo if storage.location_of(p) != off]
     if not todo:
         return
     videos = [(t, p) for t, p in todo if Path(p).suffix.lower() in (".mkv", ".mp4", ".m4v")]

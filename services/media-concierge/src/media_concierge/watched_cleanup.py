@@ -1,7 +1,7 @@
 """Delete movies a few days after they first show as watched (2026-12-12).
 
-The library disk is small (109 GB shared with downloads), so a watched movie
-should not sit there forever. Rules:
+This host's disk is small (109 GB shared with downloads), so a watched movie should not
+sit there forever. Movies on the second server (storage.py) are left alone. Rules:
 
 * A movie is a candidate while the admin user has it Played, not a favorite,
   with no resume position, and no Jellyfin session is playing it.
@@ -37,14 +37,14 @@ GRACE_SECS = float(os.getenv("MEDIA_CONCIERGE_WATCHED_GRACE_DAYS", "3")) * 86400
 _STATE = CFG.state_dir / "watched_cleanup.json"
 
 
-def candidates(movies: list[dict], playing: set[str]) -> dict[str, dict]:
-    """id -> movie for every movie that currently counts as watched and idle."""
+def candidates(movies: list[dict], playing: set[str], root: str) -> dict[str, dict]:
+    """id -> movie for every movie under `root` that counts as watched and idle."""
     out = {}
     for m in movies:
         ud = m.get("UserData") or {}
         if (ud.get("Played") and not ud.get("IsFavorite")
                 and not ud.get("PlaybackPositionTicks") and m["Id"] not in playing
-                and m.get("Path")):
+                and m.get("Path") and Path(root) in Path(m["Path"]).parents):
             out[m["Id"]] = m
     return out
 
@@ -58,7 +58,7 @@ class WatchedCleanup:
         now = time.time() if now is None else now
         jf = remover.jf
         state = self.store.load()
-        cands = candidates(jf.movies_userdata(), jf.now_playing_ids())
+        cands = candidates(jf.movies_userdata(), jf.now_playing_ids(), remover.locs[0].movies)
         keep: dict[str, dict] = {}
         lines = []
         due = []

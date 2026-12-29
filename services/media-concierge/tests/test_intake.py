@@ -11,7 +11,7 @@ from unittest import mock
 
 from homelab_core.state import JsonFile
 
-from media_concierge import intake, jobs, qbmonitor
+from media_concierge import intake, jobs, qbmonitor, storage
 from media_concierge.clients import arr as arr_client
 from media_concierge.intake import Subbed
 
@@ -188,6 +188,57 @@ class MagnetTest(Base):
         self.assertEqual(self.job(j).state, "error")
         self.assertIn("ambiguous (files left at /dl/a)", self.told[0][1])
         self.qbit.return_value.delete.assert_not_called()
+
+
+class WaitingTest(Base):
+    """The server a title belongs on is off: say so once, go on when it's back."""
+    def setUp(self):
+        super().setUp()
+        self.up = False
+        big = storage.Location("big", str(self.root / "big"), str(self.root / "big-shows"))
+        for name, new in (("locations", lambda: [big]),
+                          ("free_bytes", lambda _loc: 1 if self.up else None)):
+            p = mock.patch.object(storage, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_file_on_disk_waits_for_its_server(self):
+        ident = {"kind": "movie", "title": "Heat", "year": 1995}
+        j = jobs.create("import", "Heat (1995)", 7, path="/dl/heat", ident=ident, server="big").id
+        f = self.file("Heat.mkv")
+        res = {"library_path": "/lib", "count": 1, "imported": [f], "skipped": []}
+        with mock.patch.object(intake.organize, "import_download",
+                               side_effect=[storage.Offline("big"), res]) as imp:
+            self.tick()
+            self.tick()
+            self.assertEqual((imp.call_count, len(self.told), self.job(j).state), (1, 1, "open"))
+            self.assertIn("big is offline", self.told[0][1])
+            self.up = True
+            self.tick(jf=FakeJf(known=[f]))
+        self.assertEqual((self.job(j).state, len(self.told)), ("done", 2))
+        self.assertEqual(imp.call_args.kwargs["ident"].title, "Heat")
+        self.assertEqual(imp.call_args.kwargs["server"], "big")
+
+    def test_server_that_drops_out_mid_copy_is_waited_for(self):
+        j = jobs.create("import", "Heat (1995)", 7, path="/dl/heat").id
+        with mock.patch.object(intake.organize, "import_download",
+                               side_effect=[OSError("I/O error"), FileExistsError("there")]):
+            self.tick()
+            self.assertIn("big went offline while", self.told[0][1])
+            self.assertEqual(self.job(j).state, "open")
+            jobs.update(j, waiting_for=None)
+            self.tick()         # still off, but this one isn't about that
+        self.assertEqual(self.job(j).state, "error")
+
+    def test_imported_but_off_before_the_subs(self):
+        (self.root / "big").mkdir()
+        f = self.file("big/m.mkv")
+        j = jobs.create("import", "M", 7, files=[f], head="ok").id
+        self.tick()
+        self.assertEqual((self.job(j).state, self.attached), ("open", []))
+        self.up = True
+        self.tick(jf=FakeJf(known=[f]))
+        self.assertEqual((self.job(j).state, len(self.attached)), ("done", 1))
 
 
 class DeliverTest(Base):

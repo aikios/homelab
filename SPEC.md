@@ -165,8 +165,8 @@ hosts; Radarr and Sonarr have both as root folders, blacklodge first.
   47 MB/s write measured over NFS.
 - Move a title between hosts by changing its root folder in Radarr/Sonarr with
   "move files", so their database follows.
-- media-concierge still files everything on blacklodge (first root folder, one
-  directory per kind); choosing a host is not built yet.
+- media-concierge chooses the server per title (its SPEC.md, "Two servers"):
+  blacklodge unless space is short or the user names vega.
 
 ## Host security and the Mac share (2026-12-28, with the user)
 - `deploy/harden.sh` (safe to re-run, undoes itself after 5 minutes unless `--confirm`ed):

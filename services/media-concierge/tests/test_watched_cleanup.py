@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from media_concierge.removal import Remover
+from media_concierge.storage import Location
 from media_concierge.watched_cleanup import WatchedCleanup, candidates
 
 DAY = 86400
@@ -79,7 +80,7 @@ class Base(unittest.TestCase):
 
     def remover(self, jf, radarr, trash):
         return Remover(jf, radarr or FakeRadarr(), None, trash=trash, sleep=lambda _: None,
-                       roots={"movie": str(self.root)})
+                       locs=[Location("main", str(self.root), "")])
 
 
 class CandidateTest(unittest.TestCase):
@@ -87,7 +88,11 @@ class CandidateTest(unittest.TestCase):
         ms = [movie("a", "/m/a.mkv"), movie("b", "/m/b.mkv", played=False),
               movie("c", "/m/c.mkv", fav=True), movie("d", "/m/d.mkv", pos=5),
               movie("e", "/m/e.mkv"), movie("f", None)]
-        self.assertEqual(sorted(candidates(ms, {"e"})), ["a"])
+        self.assertEqual(sorted(candidates(ms, {"e"}, "/m")), ["a"])
+
+    def test_other_server_is_left_alone(self):
+        ms = [movie("a", "/lib/A/a.mp4"), movie("b", "/second/B/b.mp4")]
+        self.assertEqual(sorted(candidates(ms, set(), "/lib")), ["a"])
 
 
 class GraceTest(Base):

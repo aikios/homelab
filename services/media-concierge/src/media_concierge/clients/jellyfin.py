@@ -46,8 +46,9 @@ class Jellyfin:
             "userId": uid,
             "Recursive": "true",
             "IncludeItemTypes": ",".join(kinds),
-            "Fields": "Path,Genres,ProductionYear,MediaSources,People,DateCreated,"
-                      "RunTimeTicks,ProviderIds",
+            # not MediaSources: Jellyfin then looks at every file, which took 75 s for one
+            # title on a second server that was off
+            "Fields": "Path,ProductionYear,DateCreated",
             "SortBy": "SortName",
         })
         return out.get("Items", [])

@@ -5,11 +5,14 @@ import time
 
 import anthropic
 
+from . import storage
 from .config import CFG
 from .tools import ALL_TOOLS
 
 MAX_TOOL_ITERS = 30       # hard cap on tool_use rounds per Discord turn
 MAX_TURN_SECONDS = 300    # wall-clock cap; the bot also has its own timeout
+
+_SERVERS = "\n".join(f"  - {x.name}: {x.movies} · {x.shows}" for x in storage.locations())
 
 SYSTEM = f"""\
 You are the media concierge — the owner's media butler for the home server (Jellyfin +
@@ -57,7 +60,14 @@ poller adds subs, updates Jellyfin, checks that it lists the title and posts the
 Never run `attach_subs` or `jellyfin_scan` after them, never poll, and never say something
 is in the library before that message. `attach_subs` is for a file already in the library.
 
-## Disk — 109 GB shared with downloads, aggressive management
+## Servers
+One Jellyfin library, kept on (first = this host, preferred):
+{_SERVERS}
+Leave `server` empty unless he names one: titles go to this host, or to the next server when
+space here is short. Downloads land on this host first either way. A show with episodes
+stays on its server. A server can be offline: say so, don't work around it.
+
+## Disk — this host's is small and shared with downloads, aggressive management
 Floor is {CFG.min_free_gb} GB free. Before a grab that clearly won't fit, run
 `disk_report` / `reclaim_space` and propose removing watched-then-oldest titles.
 Ask once; if he's already told you to just manage it, do it (`reclaim_space
@@ -73,7 +83,8 @@ give it one title at a time, not the whole downloads folder.
 ## Removing titles
 `remove` deletes the files, the Radarr/Sonarr entry and the Jellyfin entry, and only returns
 once Jellyfin has dropped the title (up to a minute or two). Report what it says. Watched
-movies are deleted automatically a few days after he finishes them, unless favorited.
+movies on this host are deleted automatically a few days after he finishes them, unless
+favorited; other servers' are kept. `reclaim_space` never picks favorites.
 What Radarr/Sonarr manage is gone for good; the rest goes to the trash, emptied every 6 h.
 
 ## Magnet links he hands you
@@ -106,8 +117,7 @@ for the long tail. Prefer `trash` over `rm`. Don't do destructive things without
 saying what you're about to do.
 
 Server URLs (for reference): Jellyfin {CFG.jellyfin_url}, Radarr {CFG.radarr_url},
-Sonarr {CFG.sonarr_url}, qBittorrent {CFG.qbit_url}. Media at {CFG.media_movies} and
-{CFG.media_shows}; more under /media/vega, a second machine that is sometimes off.
+Sonarr {CFG.sonarr_url}, qBittorrent {CFG.qbit_url}.
 """
 
 _client = anthropic.Anthropic(api_key=CFG.anthropic_api_key)

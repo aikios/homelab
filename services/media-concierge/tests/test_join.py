@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from media_concierge import join, organize
+from media_concierge import join, organize, storage
 from media_concierge.config import CFG
 
 SRT = "1\n00:00:01,000 --> 00:00:02,000\n{}\n"
@@ -77,7 +77,9 @@ class Import(Base):
     def setUp(self):
         super().setUp()
         for target, attr, val in (
-                (organize, "CFG", SimpleNamespace(media_movies=str(self.movies))),
+                (storage, "CFG", SimpleNamespace(
+                    media_movies=str(self.movies), media_shows=str(self.root / "shows"),
+                    server_name="main", second_name="", min_free_gb=0)),
                 (join, "CFG", SimpleNamespace(ffmpeg=CFG.ffmpeg, ffprobe=CFG.ffprobe, min_free_gb=0))):
             p = mock.patch.object(target, attr, val)
             p.start()

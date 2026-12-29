@@ -8,6 +8,8 @@ so getting the name/year right is the whole job.
 """
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -15,7 +17,7 @@ from pathlib import Path
 
 from guessit import guessit
 
-from . import join
+from . import join, storage
 from .clients.arr import Radarr, Sonarr
 from .config import CFG
 from .titles import no_article, norm
@@ -137,15 +139,19 @@ def _existing_videos(folder: Path) -> list[Path]:
     return [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXT]
 
 
-def _check_movie_slot(ident: Identity, folder: Path) -> None:
-    """Refuse an uncertain match, and refuse to replace a movie already in the library
-    (any extension: the transcoder turns .mkv into .mp4). Raised before anything moves,
-    so the download stays put and the caller reports it."""
+def _check_movie(ident: Identity) -> None:
+    """Refuse an uncertain match. Raised before anything moves, so the download stays put
+    and the caller reports it."""
     if ident.confidence == "ambiguous":
         raise ValueError(ambiguous_message(ident))
     if ident.year is None:  # lookup failed or found nothing: don't file as "Title (None)"
         raise ValueError(f"couldn't identify {ident.title!r}. "
                          'Say which with title_hint, e.g. "Title (Year) tmdb:ID".')
+
+
+def _check_slot(folder: Path) -> None:
+    """Refuse to replace a movie already in the library (any extension: the transcoder
+    turns .mkv into .mp4)."""
     existing = _existing_videos(folder)
     if existing:
         raise FileExistsError(f"already in the library, not overwriting: {existing[0]}")
@@ -251,14 +257,62 @@ def clean_junk(root: str) -> list[str]:
     return removed
 
 
-def _file_movie(vids: list[Path], ident: Identity, op) -> tuple[Path, str, list[Path]]:
+class _Placer:
+    """Puts files into the library. On one disk that is a rename. To another disk they are
+    copied under a temporary name, so a server dropping out leaves no half file, and the
+    originals go only once everything is over (`finish`): an import cut short by a restart
+    then finds all of them again."""
+
+    def __init__(self) -> None:
+        self.placed: list[str] = []
+        self.copied: list[Path] = []
+
+    def put(self, src: Path, dest: Path) -> None:
+        if storage.same_fs(str(src), str(dest.parent)):
+            os.rename(src, dest)
+        else:
+            tmp = dest.with_name(dest.name + ".partial")
+            try:
+                shutil.copy2(src, tmp)
+                if tmp.stat().st_size != src.stat().st_size:
+                    raise OSError(f"copy of {src.name} came out short")
+                os.replace(tmp, dest)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+                raise
+            self.copied.append(src)
+        self.placed.append(str(dest))
+
+    def already(self, src: Path, dest: Path) -> bool:
+        """Whether an earlier, interrupted run copied this file to another disk."""
+        if (storage.same_fs(str(src), str(dest.parent)) or not dest.is_file()
+                or dest.stat().st_size != src.stat().st_size):
+            return False
+        self.copied.append(src)
+        self.placed.append(str(dest))
+        return True
+
+    def finish(self) -> None:
+        for p in self.copied:
+            p.unlink(missing_ok=True)
+
+
+def _file_movie(vids: list[Path], ident: Identity, placer: _Placer,
+                server: str | None) -> tuple[Path, str, list[Path]]:
     """File a movie download as Title (Year): (folder, the library file, the
     source file or files). Several are parts: joined into one file, themselves left where
     they are; see join.py."""
     base = f"{_safe(ident.title)} ({ident.year})"
-    folder = Path(CFG.media_movies) / base
-    _check_movie_slot(ident, folder)
+    _check_movie(ident)
+    home = storage.home_of("movie", base)
+    if home:
+        _check_slot(Path(home.movies) / base)
     files = join.movie_files(vids, ident.runtime)
+    size = sum(f.stat().st_size for f in files)
+    loc = (storage.choose("movie", size, server, src=str(files[0])) if len(files) == 1
+           else storage.choose("movie", 2 * size, server))   # joining needs room twice
+    folder = Path(loc.movies) / base
     folder.mkdir(parents=True, exist_ok=True)
     if len(files) > 1:
         dest = folder / f"{base}.mkv"
@@ -270,7 +324,7 @@ def _file_movie(vids: list[Path], ident: Identity, op) -> tuple[Path, str, list[
             raise
         return folder, str(dest), files
     dest = folder / f"{base}{files[0].suffix.lower()}"
-    op(str(files[0]), str(dest))
+    placer.put(files[0], dest)
     return folder, str(dest), files
 
 
@@ -296,9 +350,9 @@ def video_count(path: str) -> int:
     return len(_video_files(Path(path)))
 
 
-def _carry_subs(vid: Path, folder: Path, base: str, op, moved: list[str],
+def _carry_subs(vid: Path, folder: Path, base: str, placer: _Placer,
                 every: bool = False) -> None:
-    """Move/copy the sidecar subs beside `vid`. Only the ones named after it, so a season
+    """Move the sidecar subs beside `vid`. Only the ones named after it, so a season
     pack or the downloads folder doesn't cross-wire subtitles; `every`: all of them, for a
     movie that has the folder to itself. Never overwrites one already carried."""
     for sib in sorted(vid.parent.iterdir()):
@@ -316,21 +370,22 @@ def _carry_subs(vid: Path, folder: Path, base: str, op, moved: list[str],
         dest_sub = folder / (base + (lang or ".und") + sib.suffix.lower())
         if dest_sub.exists():
             continue
-        op(str(sib), str(dest_sub))
-        moved.append(str(dest_sub))
+        placer.put(sib, dest_sub)
 
 
 def import_download(path: str, title_hint: str | None = None, kind_hint: str = "auto",
-                    copy: bool = False, ident: Identity | None = None) -> dict:
+                    ident: Identity | None = None, server: str | None = None) -> dict:
     """File a video, or a folder of them, into the library. Every episode of a season pack
     is placed as Title - SxxExx.ext.
     A movie is filed as Title (Year), joined first when it comes in parts (join.py).
     "left_behind" lists the videos that stayed in the download. Returns a result dict
     with every imported path; `intake` takes it from there (subtitles, Jellyfin). `ident`:
-    an identification already confirmed. Raises, with nothing moved, if it can't place any."""
+    an identification already confirmed. `server`: where to keep it, if he named one; else
+    storage.py decides, and episodes always join the rest of their show. Raises, with
+    nothing moved, if it can't place any."""
     src = Path(path)
-    shared = [getattr(CFG, k, None) for k in ("media_downloads", "media_movies", "media_shows")]
-    if src.resolve() in {Path(p).resolve() for p in shared if p}:
+    shared = [CFG.media_downloads, *(r for x in storage.locations() for r in (x.movies, x.shows))]
+    if src.resolve() in {Path(p).resolve() for p in shared}:
         raise ValueError(f"{path} holds many titles; name one file or folder in it")
     vids = _video_files(src)
     if not vids:
@@ -342,24 +397,27 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
     elif kind_hint in ("show", "episode"):
         ident.kind = "episode"
 
-    op = shutil.copy2 if copy else shutil.move
-    moved: list[str] = []
+    placer = _Placer()
     imported: list[str] = []
     skipped: list[str] = []
     joined: list[str] = []
 
     if ident.kind == "movie":
-        folder, dest, files = _file_movie(vids, ident, op)
-        moved.append(dest)
+        folder, dest, files = _file_movie(vids, ident, placer, server)
         imported.append(dest)
         if len(files) > 1:
             joined = [f.name for f in files]
+            placer.placed.append(dest)
         else:
-            _carry_subs(files[0], folder, folder.name, op, moved, every=src.is_dir())
+            _carry_subs(files[0], folder, folder.name, placer, every=src.is_dir())
         library_path = str(folder)
     else:
         series = _safe(ident.title)
-        library_path = str(Path(CFG.media_shows) / series)
+        home = storage.home_of("show", series)
+        size = sum(v.stat().st_size for v in vids)
+        loc = storage.choose("show", size, home.name if home else server, src=str(vids[0]))
+        show = Path(loc.shows) / series
+        library_path = str(show)
         for vid in vids:
             g = guessit(vid.name)
             season = g.get("season") if isinstance(g.get("season"), int) else (ident.season or 1)
@@ -371,28 +429,33 @@ def import_download(path: str, title_hint: str | None = None, kind_hint: str = "
             if not isinstance(ep, int):
                 skipped.append(vid.name)
                 continue
-            folder = Path(CFG.media_shows) / series / f"Season {season:02d}"
+            folder = show / f"Season {season:02d}"
             base = f"{series} - S{season:02d}E{ep:02d}"
+            dest = folder / f"{base}{vid.suffix.lower()}"
+            if placer.already(vid, dest):
+                imported.append(str(dest))
+                _carry_subs(vid, folder, base, placer)
+                continue
             if any(p.stem == base for p in _existing_videos(folder)):
                 skipped.append(f"{vid.name} (already in library)")
                 continue
             folder.mkdir(parents=True, exist_ok=True)
-            dest = folder / f"{base}{vid.suffix.lower()}"
-            op(str(vid), str(dest))
-            moved.append(str(dest)); imported.append(str(dest))
-            _carry_subs(vid, folder, base, op, moved)
+            placer.put(vid, dest)
+            imported.append(str(dest))
+            _carry_subs(vid, folder, base, placer)
 
         if not imported:
             raise ValueError(f"nothing could be placed: {', '.join(skipped)}. If the episode "
                              'number is missing, give it: title_hint "Show S01E02".')
 
+    placer.finish()
     junk = clean_junk(str(src)) if src.is_dir() else []
     if src.is_dir():
         try:
             src.rmdir()
         except OSError:
             pass
-    return {"library_path": library_path, "files": moved, "imported": imported,
+    return {"library_path": library_path, "files": placer.placed, "imported": imported,
             "skipped": skipped, "cleaned": junk, "joined": joined,
             "left_behind": _left_behind(src), "identity": ident.__dict__,
             "count": len(imported)}

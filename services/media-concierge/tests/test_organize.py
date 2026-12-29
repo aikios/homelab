@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from media_concierge import organize
+from media_concierge import organize, storage
 
 PARTS = [{"title": "BOCCHI THE ROCK! Recap Part 2", "year": 2024, "tmdbId": 2},
          {"title": "BOCCHI THE ROCK! Recap Part 1", "year": 2024, "tmdbId": 1}]
@@ -23,8 +23,10 @@ class Base(unittest.TestCase):
         self.shows = self.root / "shows"
         self.movies.mkdir()
         self.lookup = PARTS
-        cfg = mock.patch.object(organize, "CFG", SimpleNamespace(
-            media_movies=str(self.movies), media_shows=str(self.shows)))
+        cfg = mock.patch.object(storage, "CFG", SimpleNamespace(
+            media_movies=str(self.movies), media_shows=str(self.shows),
+            media_downloads=str(self.root), min_free_gb=0, server_name="main",
+            second_name="", second_movies="", second_shows=""))
         radarr = mock.patch.object(organize, "Radarr")
         cfg.start()
         self.addCleanup(cfg.stop)
