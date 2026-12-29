@@ -176,6 +176,8 @@ calls `removal.run(title, kind)`, and `reclaim_space` hands its plan to `Remover
 - The arrs answer before they delete, so it waits for the folder to go before scanning. A
   scan in the same second kept a removed show in Jellyfin for 9 h (2026-12-27).
 - After the scan it checks that Jellyfin dropped the title, and scans once more if not.
+- Jellyfin takes an empty library folder for an unavailable one and keeps its titles, so
+  removing the last one leaves a `.keep` file there.
 - Then it rebuilds the library's home-screen card, which Jellyfin draws from one title's
   artwork and never redraws. Hand-picked cards are left alone.
 By hand: `uv run --no-sync python -m media_concierge.removal [--dry-run] [TITLE --kind movie|show]`.

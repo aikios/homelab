@@ -45,7 +45,9 @@ class FakeJf:
     def refresh(self):
         self.scans += 1
         if self.scans > self.misses:
-            self.all = [i for i in self.all if os.path.exists(i["Path"])]
+            # like the real one, it takes an empty library folder for an unavailable one
+            self.all = [i for i in self.all if os.path.exists(i["Path"])
+                        or not any(Path(i["Path"]).parent.iterdir())]
 
     def scanning(self):
         return False
@@ -163,6 +165,11 @@ class SecondServerTest(Base):
     def test_unmanaged_title_there_is_trashed(self):
         run("Mega Jail", "show", remover=self.remover(FakeJf([self.item])))
         self.assertEqual(self.trashed, [self.item["Path"]])
+
+    def test_last_title_in_a_library_folder_leaves_jellyfin_too(self):
+        jf = FakeJf([self.item])
+        run("Mega Jail", "show", remover=self.remover(jf))
+        self.assertEqual((jf.items(), jf.scans), ([], 1))
 
     def test_refused_while_it_is_off(self):
         self.sonarr.entries.append({"id": 5, "title": "Mega Jail", "path": self.item["Path"]})

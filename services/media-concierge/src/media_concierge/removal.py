@@ -15,7 +15,8 @@ The callers only choose *what* goes; `Remover` decides *how*:
 2. Wait for the files to be gone. The arrs answer first and delete in the background;
    a scan started in between sees the folder and keeps the title (2026-12-27: a removed
    show stayed in Jellyfin for 9 h, until the next scan).
-3. Scan, check Jellyfin dropped the title, and scan once more if it didn't.
+3. If that was the last title in a library folder, leave a `.keep` in it: Jellyfin skips an
+   empty folder. Scan, check Jellyfin dropped the title, and scan once more if it didn't.
 4. Rebuild the library's card: Jellyfin draws it from one title's artwork and never
    redraws it, so it would keep showing a removed title.
 
@@ -174,7 +175,17 @@ class Remover:
         except Exception as e:  # noqa: BLE001 — the files are gone either way
             return results, [f"Jellyfin update failed: {e}"]
 
+    def _keep_roots(self, gone: list[Target]) -> None:
+        """Jellyfin takes an empty library folder for an unavailable one and keeps every
+        title it had there (2026-12-29: the only show on the second server)."""
+        for t in gone:
+            loc = storage.location_of(t.path or t.arr_path, self.locs)
+            root = Path(loc.root(t.kind)) if loc else None
+            if root and root.is_dir() and not any(root.iterdir()):
+                (root / ".keep").touch()
+
     def _sync(self, gone: list[Target]) -> list[str]:
+        self._keep_roots(gone)
         names = {t.item_id: t.name for t in gone if t.item_id}
 
         def still_listed() -> set[str]:
